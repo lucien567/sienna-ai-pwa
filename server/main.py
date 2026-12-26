@@ -55,6 +55,7 @@ from server.context_projection import (
 from server.events import EventHub
 from server.model_calls import background_state, set_background_enabled, call_scope, current_call, paused_connections, connection_pause_reason
 from server.provider_usage import normalize_codex_usage
+from server.siwc_client import SIWCError
 from server.integrations import LocalExecutor, ProviderError, _system_prompt
 from server.image_input import prepare_image
 from server.memory_tags import private_tag_counts
@@ -382,7 +383,7 @@ class RecallModelRoute(BaseModel):
 class MemoryOrganizerSettings(BaseModel):
     enabled: bool = DEFAULT_ORGANIZER_SETTINGS["enabled"]
     trigger_tokens: int = Field(default=DEFAULT_ORGANIZER_SETTINGS["trigger_tokens"], ge=128, le=8000)
-    model_provider: Literal["follow", "codex", "claude_code_cli", "openai_compatible", "anthropic_compatible"] = "follow"
+    model_provider: Literal["follow", "codex", "claude_code_cli", "openai_compatible", "anthropic_compatible", "siwc"] = "follow"
     profile_id: str = Field(default="", max_length=100)
     model: str = Field(default="", max_length=200)
     rules: str = Field(default=DEFAULT_ORGANIZER_SETTINGS["rules"], max_length=4000)
@@ -432,7 +433,7 @@ class SummarySettingsUpdate(BaseModel):
     chunk_tokens: int = Field(default=25_000, ge=5_000, le=200_000)
     output_safety_tokens: int = Field(default=12_000, ge=1_000, le=40_000)
     base_rules: str = Field(min_length=1, max_length=8_000)
-    model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"] = "follow"
+    model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc"] = "follow"
     model: str = Field(default="", max_length=200)
     profile_id: str = Field(default="", max_length=200)
 
@@ -667,9 +668,9 @@ async def _generate_isolated_text(
         if len(answer) > 36_000:
             raise ValueError("memory action output exceeded the limit")
         return answer
-    if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+    if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc"}:
         raise ProviderError("unsupported summary provider")
-    api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible"} else None
+    api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible", "siwc"} else None
     answer = await local_executor.execute({
         "_summary_only": True,
         "_organizer_only": organizer or dream,
@@ -697,7 +698,7 @@ async def _generate_isolated_text(
 
 def _summary_input_scale(conversation_id, options):
     provider, model, profile_id = _isolated_route(conversation_id, options)
-    if provider not in {"openai_compatible", "anthropic_compatible"}:
+    if provider not in {"openai_compatible", "anthropic_compatible", "siwc"}:
         return 1.0
     try:
         route = local_executor.resolve_route(provider, profile_id, model)
@@ -1266,7 +1267,7 @@ async def _memory_model_connections() -> list[dict]:
 def _validate_text_model_selection(settings: dict, previous: dict, purpose: str | None = None) -> None:
     route_fields = ("model_provider", "profile_id", "model")
     provider, profile_id, model = (settings[field] for field in route_fields)
-    if provider not in {"anthropic_compatible", "openai_compatible"}:
+    if provider not in {"anthropic_compatible", "openai_compatible", "siwc"}:
         return
     try:
         if any(settings[field] != previous.get(field) for field in route_fields):
@@ -2307,6 +2308,7 @@ async def get_capability_center():
         "codex": "ready" if codex == "ready" else "unavailable",
         "claude_code_cli": "ready" if claude == "ready" else "unavailable",
         "openai_compatible": "configured" if "openai_compatible" in configured else "unavailable",
+        "siwc": "configured" if "siwc" in configured else "unavailable",
         "anthropic_compatible": "configured" if "anthropic_compatible" in configured else "unavailable",
         "reading_mcp": "configured" if os.environ.get("READING_MCP_TOKEN") else "unavailable",
         "workroom_codex": "conditional" if workroom is not None else "unavailable",
@@ -2343,7 +2345,7 @@ async def get_capability_center():
         states["voice"] = "unavailable"
     web_search_channels = {
         name: "unavailable" if channels[name] == "unavailable" else "unverified"
-        for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
+        for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli", "siwc")
     }
     if codex == "ready" and codex_web_search_supported():
         web_search_channels["codex"] = "available"
@@ -2442,6 +2444,58 @@ async def update_chat_model_settings(body: ChatModelSettingsUpdate):
         }
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
+
+
+# SIWC is a local user operation, not a model tool or a Codex session.
+@app.get("/relay/app/settings/siwc")
+async def siwc_status():
+    return {**local_executor.siwc.status(), "models": local_executor.siwc_profiles()}
+
+
+@app.post("/relay/app/settings/siwc/login")
+async def siwc_login():
+    try:
+        return await local_executor.siwc.start_login()
+    except SIWCError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/relay/app/settings/siwc/logout")
+async def siwc_logout():
+    if reply_coordinator.any_busy:
+        return JSONResponse({"error": "请等回复结束后再退出授权"}, status_code=409)
+    try:
+        return await local_executor.siwc.logout()
+    except SIWCError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/relay/app/settings/siwc/models")
+async def siwc_models():
+    try:
+        await asyncio.to_thread(local_executor.siwc.run, "models")
+        return {"claude": await local_executor.settings()}
+    except SIWCError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+class SIWCReasoning(BaseModel):
+    model: str = Field(max_length=200)
+    effort: str = Field(max_length=50)
+
+
+@app.put("/relay/app/settings/siwc/reasoning")
+async def siwc_reasoning(body: SIWCReasoning):
+    if reply_coordinator.any_busy:
+        return JSONResponse({"error": "请等回复结束后再修改推理配置"}, status_code=409)
+    try:
+        local_executor.save_siwc_reasoning(body.model, body.effort)
+        return {"claude": await local_executor.settings()}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+app.router.add_event_handler("shutdown", local_executor.siwc.cancel_login)
 
 
 @app.put("/relay/app/settings/claude/{provider}")

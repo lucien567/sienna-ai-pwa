@@ -308,7 +308,7 @@ def background_usage(db, settings, at):
         cost = raw.get('total_cost_usd', raw.get('cost_usd'))
         if type(cost) in (float, int) and 0 <= cost < float('inf'):
             costs.append(cost)
-    return {"requests": len(rows), "cli_turns": sum(row['provider_id'] in ('codex','claude_code_cli') for row in rows),
+    return {"requests": len(rows), "subscription_requests": sum(row["provider_id"] == "siwc" for row in rows), "cli_turns": sum(row['provider_id'] in ('codex','claude_code_cli') for row in rows),
             "reported_cost_usd": sum(costs) if costs else None, "cost_reported": len(costs),
             "hook": hook_request_usage(db, settings, at), "appointment": hook_request_usage(db, settings, at, source="appointment")}
 

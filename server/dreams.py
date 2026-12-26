@@ -46,7 +46,7 @@ def validate_settings(raw,drives):
         if not isinstance(c[k],str) or len(c[k])>200: raise ValueError("文本参数无效")
     try: ZoneInfo(c["timezone"])
     except (KeyError,ValueError): raise ValueError("时区无效")
-    if c["model_provider"] not in {"follow","codex","claude_code_cli","anthropic_compatible","openai_compatible"}: raise ValueError("模型来源无效")
+    if c["model_provider"] not in {"follow","codex","claude_code_cli","anthropic_compatible","openai_compatible", "siwc"}: raise ValueError("模型来源无效")
     if not isinstance(c["themes"],dict) or set(c["themes"])-set(drives) or any(not isinstance(v,str) or len(v)>100 for v in c["themes"].values()):
         raise ValueError("梦境主题联动无效")
     return c

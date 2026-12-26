@@ -1,0 +1,33 @@
+name: Verify SIWC subscription channel
+
+on:
+  pull_request:
+    paths:
+      - "server/siwc/**"
+      - "server/siwc_client.py"
+      - "server/test_siwc.py"
+      - "server/integrations.py"
+      - "server/main.py"
+      - "server/provider_usage.py"
+      - "server/model_calls.py"
+      - ".github/workflows/verify-siwc.yml"
+
+jobs:
+  siwc-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install local SDK
+        run: sh scripts/install-siwc.sh
+      - name: Test offline OAuth, refresh and Responses adapter
+        run: node --test server/siwc/test.mjs
+      - name: Install server dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Test shared routing, tool execution and usage
+        run: python -m unittest server.test_siwc -v

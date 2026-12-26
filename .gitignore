@@ -13,3 +13,6 @@ output/
 __pycache__/
 *.py[cod]
 .venv-reading/
+
+# SIWC credentials and transient OAuth state
+backend/siwc/

@@ -1,0 +1,147 @@
+"""SIWC uses the shared Home context/tool/usage path; tests never call OpenAI."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from server.integrations import LocalExecutor, ProviderError
+from server.model_calls import call_scope, connection_pause_reason
+from server.siwc_client import SIWCError
+from server.space_context import SpaceContinuity
+from server.storage import ChatStorage
+
+
+class SIWCTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.storage = ChatStorage(root / "test.db")
+        self.storage.initialize()
+        self.continuity = SpaceContinuity(self.storage, None)
+        self.executor = LocalExecutor(self.storage, root / "providers.json", {}, space_continuity=self.continuity)
+        directory = self.executor.siwc.directory
+        directory.mkdir(mode=0o700)
+        (directory / "connection.json").write_text(json.dumps({"status": "connected", "scopes": ["chatgpt.tokens.use.direct"], "credentials": {"accessToken": "synthetic-secret"}}))
+        (directory / "models.json").write_text(json.dumps([{"id": "fixture-model", "model": "fixture-model", "display_name": "Fixture", "input_modalities": ["text"], "supported_reasoning_efforts": ["low", "high"], "default_reasoning_effort": "low"}]))
+        self.executor.saved["siwc"] = {"profiles": [], "active_profile_id": "fixture-model"}
+
+    def job(self, **extra):
+        return {"provider_id": "siwc", "profile_id": "fixture-model", "text": "Hello", "history": [], "attachments": [], **extra}
+
+    async def test_settings_expose_catalog_not_credentials_and_keep_other_routes(self):
+        settings = await self.executor.settings()
+        config = next(item for item in settings if item["provider_id"] == "siwc")
+        self.assertTrue(config["ready"])
+        self.assertEqual(config["billing_source"], "subscription")
+        self.assertEqual(config["profiles"][0]["supported_reasoning_efforts"], ["low", "high"])
+        self.assertNotIn("synthetic-secret", json.dumps(settings))
+        self.assertEqual({item["provider_id"] for item in settings}, {"siwc", "claude_code_cli", "openai_compatible", "anthropic_compatible"})
+        with self.assertRaises(ProviderError):
+            await self.executor.update_settings("siwc", {"base_url": "https://other.invalid", "api_key": "x"})
+
+    async def test_plain_chat_and_summary_share_transport_and_account_actual_cache_usage(self):
+        calls = []
+        def transport(operation, body, delta=None):
+            calls.append(copy.deepcopy(body))
+            if delta:
+                delta("Hello back")
+            return {"model": "fixture-model", "choices": [{"finish_reason": "stop", "message": {"content": "Hello back"}}],
+                    "usage": {"input_tokens": 14, "output_tokens": 8, "total_tokens": 22,
+                              "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}}}
+        with patch.object(self.executor.siwc, "run", side_effect=transport):
+            for summary in (False, True):
+                with call_scope("summary_preview" if summary else "chat", "main"):
+                    result = await self.executor.execute(self.job(_summary_only=summary, _allow_local_memory=False))
+                self.assertEqual(result["text"], "Hello back")
+                self.assertEqual(result["usage"]["cached_input_tokens"], 4)
+                self.assertEqual(result["usage"]["cache_creation_input_tokens"], 2)
+        with self.storage._database() as db:
+            rows = db.execute("SELECT provider_id,status,input_tokens,cached_input_tokens,cache_creation_input_tokens,transport_retries FROM model_call_attempts").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("siwc", "succeeded", 14, 4, 2, 0)] * 2)
+        self.assertTrue(all("tools" not in body for body in calls))
+        detail = self.storage.usage_overview(0, detail_page=1)
+        self.assertTrue(all(item["billing_source"] == "subscription" for item in detail["items"]))
+
+    async def test_tool_continuation_retains_original_output_and_actual_receipt(self):
+        message = self.storage.save_message("main", "sienna", "claude", "user", "记住灯塔", [])
+        calls = []
+        original_output = [{"type": "reasoning", "encrypted_content": "synthetic"},
+                           {"type": "function_call", "name": "home_write_core_memory", "call_id": "call-1", "arguments": "{}"}]
+        def transport(operation, body, delta=None):
+            calls.append(copy.deepcopy(body))
+            if len(calls) == 1:
+                return {"choices": [{"message": {"content": "", "_responses_output": original_output, "tool_calls": [{
+                    "id": "call-1", "type": "function", "function": {"name": "home_write_core_memory", "arguments": json.dumps({
+                        "content": "灯塔", "reason": "明确请求", "source_message_ids": [message["id"]]})}}]}}], "usage": {"input_tokens": 10, "output_tokens": 5}}
+            receipt = json.loads(body["messages"][-1]["content"])
+            self.assertEqual(receipt["version"], 1)
+            self.assertEqual(self.continuity.list_core_memories(), [receipt])
+            self.assertEqual(body["messages"][-2]["_responses_output"], original_output)
+            return {"choices": [{"message": {"content": "已记录"}}], "usage": {"input_tokens": 20, "output_tokens": 6}}
+        with patch.object(self.executor.siwc, "run", side_effect=transport), call_scope("chat", "main"):
+            result = await self.executor.execute(self.job(current_message_id=message["id"]))
+        self.assertEqual(result["text"], "已记录")
+        self.assertEqual(result["usage"]["requests"], 2)
+        self.assertEqual(calls[0]["messages"][0], calls[1]["messages"][0])
+        self.assertEqual(calls[0]["tools"], calls[1]["tools"])
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM model_call_attempts WHERE provider_id='siwc' AND status='succeeded'").fetchone()[0], 2)
+
+    async def test_invalid_authorization_is_recorded_and_pauses_background_without_retry(self):
+        with patch.object(self.executor.siwc, "run", side_effect=SIWCError("invalid_grant")) as run:
+            with call_scope("chat", "main"), self.assertRaises(ProviderError):
+                await self.executor.execute(self.job(_allow_local_memory=False))
+            self.assertEqual(run.call_count, 1)
+        route = self.executor._model_attempt_route("siwc", "fixture-model", "fixture-model", self.executor._config("siwc", "fixture-model"))
+        self.assertEqual(connection_pause_reason(self.storage, route), "invalid_grant")
+
+    async def test_model_and_reasoning_validation_uses_catalog_and_persists_without_tokens(self):
+        self.executor.save_siwc_reasoning("fixture-model", "high")
+        self.assertEqual(self.executor._config("siwc")["reasoning_effort"], "high")
+        with self.assertRaises(ProviderError):
+            self.executor.save_siwc_reasoning("fixture-model", "none")
+        with self.assertRaises(ProviderError):
+            self.executor.resolve_route("siwc", "fixture-model", "hidden-model")
+        self.assertNotIn("synthetic-secret", self.executor.settings_path.read_text())
+
+    async def test_authenticated_authorization_endpoints_and_task_selection(self):
+        from server import main
+        from server.test_auth import asgi_request
+        from server.summary_settings import normalize_summary_settings
+
+        root = "/relay/app/settings/siwc"
+        headers = {"Authorization": "Bearer synthetic-siwc-test", "Content-Type": "application/json"}
+        with patch.object(main, "local_executor", self.executor), patch.object(main.relay_auth, "_secret", "synthetic-siwc-test"):
+            self.assertEqual((await asgi_request(main.app, "GET", root)).status_code, 401)
+            result = await asgi_request(main.app, "GET", root, headers)
+            self.assertTrue(result.json()["sharing"])
+            self.assertNotIn("synthetic-secret", json.dumps(result.json()))
+            with patch.object(self.executor.siwc, "start_login", AsyncMock(return_value={"status": "connecting", "authorization_url": "https://auth.openai.com/synthetic"})):
+                self.assertEqual((await asgi_request(main.app, "POST", root + "/login", headers)).status_code, 200)
+            result = await asgi_request(main.app, "PUT", root + "/reasoning", headers,
+                                       json.dumps({"model": "fixture-model", "effort": "none"}).encode())
+            self.assertEqual(result.status_code, 400)
+        settings = normalize_summary_settings({"model_provider": "siwc", "profile_id": "fixture-model", "model": "fixture-model"})
+        self.assertEqual(settings["model_provider"], "siwc")
+        self.assertEqual(main.MemoryOrganizerSettings(model_provider="siwc").model_provider, "siwc")
+
+    async def test_debian_python_invokes_sdk_bridge_with_offline_transport(self):
+        client = self.executor.siwc
+        original = client.command
+        fixture = client.bridge.parent / "test-fixture.mjs"
+        # Actual subprocess boundary and SDK, with all external HTTP mocked in Node.
+        def command(operation):
+            cmd = original(operation)
+            return [cmd[0], "--import", str(fixture), *cmd[1:]]
+        with patch.object(client, "command", side_effect=command):
+            self.assertEqual(client.run("models")[0]["model"], "fixture-model")
+            answer = client.run("infer", {"model": "fixture-model", "messages": [{"role": "user", "content": "Hello"}]})
+        self.assertEqual(answer["choices"][0]["message"]["content"], "Fixture reply.")
+        self.assertEqual(answer["usage"]["total_tokens"], 22)
+
+
+if __name__ == "__main__":
+    unittest.main()

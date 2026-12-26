@@ -1,0 +1,40 @@
+// Offline test transport. Loaded only by `node --import` in test.mjs.
+import {generateKeyPair, exportJWK, SignJWT} from 'jose';
+const {publicKey,privateKey}=await generateKeyPair('RS256');
+const key={...await exportJWK(publicKey),kid:'fixture',use:'sig',alg:'RS256'};
+const issuer='https://auth.openai.com';
+globalThis.fetch=async (url,options={}) => {
+  const address=String(url);
+  const json=body=>Response.json(body);
+  if(address.endsWith('/.well-known/openid-configuration'))return json({issuer,authorization_endpoint:issuer+'/api/accounts/authorize',token_endpoint:issuer+'/api/accounts/oauth/token',jwks_uri:issuer+'/jwks',revocation_endpoint:issuer+'/revoke'});
+  if(address.endsWith('/jwks'))return json({keys:[key]});
+  if(address.endsWith('/revoke')) {
+    return process.env.SIWC_FIXTURE==='revoke-failed' ? new Response('',{status:400}) : new Response('');
+  }
+  if(address.endsWith('/api/accounts/oauth/token')) {
+    if(process.env.SIWC_FIXTURE==='refresh-invalid')return new Response(JSON.stringify({error:'invalid_grant'}),{status:400});
+    const fields=new URLSearchParams(options.body);
+    const claims={nonce:fields.get('grant_type')==='authorization_code' ? fields.get('code') : undefined};
+    const id=await new SignJWT(claims).setProtectedHeader({alg:'RS256',kid:'fixture'}).setIssuer(issuer)
+      .setAudience(fields.get('client_id')).setSubject('synthetic-subject').setIssuedAt().setExpirationTime('1h').sign(privateKey);
+    return json({access_token:'synthetic-new-access',refresh_token:'synthetic-new-refresh',id_token:id,token_type:'Bearer',expires_in:3600,
+      scope:'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct'});
+  }
+  if(address==='https://api.openai.com/v1/models')return json({models:[
+    {slug:'fixture-model',display_name:'Fixture',visibility:'list',supported_in_api:true,input_modalities:['text','image'],supported_reasoning_levels:[{effort:'low'},{effort:'high'}],default_reasoning_level:'low'},
+    {slug:'hidden-model',visibility:'hide',supported_in_api:true},
+    {slug:'non-api-model',visibility:'list',supported_in_api:false},
+  ]});
+  if(address==='https://api.openai.com/v1/responses') {
+    const body=JSON.parse(options.body);
+    if(body.store!==false || body.stream!==true || !Array.isArray(body.input))throw new Error('invalid wire body');
+    if(body.tools?.some(tool=>tool.type!=='namespace'))throw new Error('non-namespace tool');
+    const response={id:'synthetic-response',model:body.model,status:'completed',
+      output:[{type:'message',id:'synthetic-message',role:'assistant',content:[{type:'output_text',text:'Fixture reply.',annotations:[]}]}],
+      usage:{input_tokens:14,output_tokens:8,total_tokens:22,input_tokens_details:{cached_tokens:4,cache_write_tokens:2},output_tokens_details:{reasoning_tokens:0}}};
+    const events=[{type:'response.output_text.delta',delta:'Fixture reply.'},
+      ...(process.env.SIWC_FIXTURE==='truncated' ? [] : [{type:'response.completed',response}])];
+    return new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''),{headers:{'content-type':'text/event-stream'}});
+  }
+  throw new Error('Unexpected fixture URL');
+};

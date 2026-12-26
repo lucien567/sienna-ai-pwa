@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawn} from 'node:child_process';
+import {get} from 'node:http';
+import {responseBody,chatResponse} from './adapter.mjs';
+
+async function fixture({expired=false}={}) {
+  const dir=await mkdtemp(join(tmpdir(),'siwc-test-'));
+  await writeFile(join(dir,'connection.json'),JSON.stringify({version:1,clientId:'synthetic-client',subject:'synthetic-subject',status:'connected',scopes:['chatgpt.tokens.use.direct'],savedAt:new Date().toISOString(),credentials:{accessToken:'synthetic-old-access',refreshToken:'synthetic-old-refresh',expiresAt:Date.now()+(expired?-1000:3600000)}}),{mode:0o600});
+  return dir;
+}
+async function run(dir,op,body={},mode) {
+  const child=spawn(process.execPath,['--import',new URL('./test-fixture.mjs',import.meta.url).pathname,new URL('./bridge.mjs',import.meta.url).pathname,dir,op],{env:{...process.env,SIWC_FIXTURE:mode || ''}});
+  child.stdin.end(JSON.stringify(body));
+  let out='',err='';child.stdout.on('data',data=>out+=data);child.stderr.on('data',data=>err+=data);
+  const code=await new Promise(resolve=>child.on('close',resolve));
+  assert.equal(err,'');
+  assert.ok(!out.includes('synthetic-old-access') && !out.includes('synthetic-new-access') && !out.includes('synthetic-new-refresh'));
+  return {code,events:out.trim().split('\n').filter(Boolean).map(line=>JSON.parse(line))};
+}
+test('wire shape keeps stable prefix, namespaced tool order and raw reasoning continuation',()=>{
+  const output=[{type:'reasoning',id:'r',encrypted_content:'synthetic-encrypted'}, {type:'function_call',call_id:'call-1',name:'home_read_skill',arguments:'{}'}];
+  const message=chatResponse({output,model:'fixture-model'}).choices[0].message;
+  const body=responseBody({model:'fixture-model',messages:[{role:'system',content:'stable'}, {role:'assistant',...message}, {role:'tool',tool_call_id:'call-1',content:'actual receipt'}],tools:[{type:'function',function:{name:'home_read_skill',parameters:{type:'object'}}}]});
+  assert.deepEqual(body.input[0],{role:'developer',content:'stable'});
+  assert.deepEqual(body.input.slice(1,3),output);
+  assert.deepEqual(body.input[3],{type:'function_call_output',call_id:'call-1',output:'actual receipt'});
+  assert.equal(body.tools[0].tools[0].name,'home_read_skill');
+  assert.equal(body.store,false);assert.equal(body.stream,true);
+  assert.equal(body.previous_response_id,undefined);
+});
+test('model discovery filters hidden and non-API models without inventing effort',async()=>{
+  const dir=await fixture();const result=await run(dir,'models');assert.equal(result.code,0);
+  assert.deepEqual(result.events[0].result.map(m=>m.model),['fixture-model']);
+  assert.deepEqual(result.events[0].result[0].supported_reasoning_efforts,['low','high']);
+  assert.equal((await stat(join(dir,'models.json'))).mode&0o777,0o600);
+  assert.equal((await stat(dir)).mode&0o777,0o700);
+});
+test('SDK streams completion and original usage, while rejecting truncated SSE',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const body={model:'fixture-model',messages:[{role:'user',content:'Hello'}]};
+  const result=await run(dir,'infer',body);assert.equal(result.code,0);
+  const final=result.events.find(e=>e.result).result;
+  assert.equal(final.choices[0].message.content,'Fixture reply.');assert.equal(final.usage.input_tokens_details.cached_tokens,4);
+  assert.equal(final.usage.input_tokens_details.cache_write_tokens,2);
+  assert.equal((await run(dir,'infer',body,'truncated')).events.at(-1).error.code,'stream_interrupted');
+});
+test('refresh rotates and verifies credentials, invalid refresh requires reauthorization',async()=>{
+  const dir=await fixture({expired:true});
+  assert.equal((await run(dir,'models')).code,0);
+  const saved=JSON.parse(await readFile(join(dir,'connection.json'),'utf8'));
+  assert.equal(saved.credentials.refreshToken,'synthetic-new-refresh');assert.equal(saved.pendingRefresh,undefined);
+  assert.equal((await stat(join(dir,'connection.json'))).mode&0o777,0o600);
+  const invalid=await fixture({expired:true});
+  assert.equal((await run(invalid,'models',{},'refresh-invalid')).code,1);
+  assert.equal(JSON.parse(await readFile(join(invalid,'connection.json'),'utf8')).status,'reauth_required');
+});
+test('logout clears local secrets even if remote revocation cannot be confirmed',async()=>{
+  const dir=await fixture();const result=await run(dir,'logout',{},'revoke-failed');
+  assert.equal(result.code,1);
+  const saved=JSON.parse(await readFile(join(dir,'connection.json'),'utf8'));
+  assert.equal(saved.status,'disconnected');assert.equal(saved.credentials,undefined);
+});
+for (const mismatch of [false,true]) test(`fresh OAuth validates identity and nonce (mismatch=${mismatch})`,async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'siwc-login-test-'));
+  // The fixture signs the exact nonce captured from the official OAuth implementation.
+  // A returning nonce mismatch must fail closed rather than expose an unverified session.
+  const child=spawn(process.execPath,['--import',new URL('./test-fixture.mjs',import.meta.url).pathname,new URL('./bridge.mjs',import.meta.url).pathname,dir,'login'],{env:process.env});
+  let buffer='',sent=false;const events=[];
+  child.stdout.on('data',data=>{buffer+=data;let newline;while((newline=buffer.indexOf('\n'))>=0){
+    const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);const event=JSON.parse(line);events.push(event);
+    if(event.authorization_url && !sent){sent=true;const url=new URL(event.authorization_url);
+      assert.equal(url.searchParams.get('client_id'),'dynamic_agent_client');
+      assert.ok(url.searchParams.get('scope').includes('chatgpt.tokens.use.direct'));
+      assert.equal(url.searchParams.get('code_challenge_method'),'S256');
+      const callback=new URL(url.searchParams.get('redirect_uri'));
+      callback.searchParams.set('state',url.searchParams.get('state'));callback.searchParams.set('code',mismatch ? 'wrong-nonce' : url.searchParams.get('nonce'));callback.searchParams.set('client_id','synthetic-client');
+      get(callback,res=>res.resume()).on('error',()=>{});
+    }
+  }});
+  const code=await new Promise(resolve=>child.on('close',resolve));
+  assert.equal(code,mismatch ? 1 : 0);
+  if(mismatch)assert.equal(events.at(-1).error.code,'invalid_id_token');
+  else assert.deepEqual(events.at(-1).result,{status:'connected',sharing:true});
+  assert.equal(JSON.parse(await readFile(join(dir,'registration.json'),'utf8')).clientId,'synthetic-client');
+  if(mismatch)await assert.rejects(readFile(join(dir,'connection.json')),{code:'ENOENT'});
+  else assert.equal((await stat(join(dir,'connection.json'))).mode&0o777,0o600);
+});

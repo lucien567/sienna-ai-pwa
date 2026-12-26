@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "14315728748061966649";
-import { createSummaryUi } from "./summary-ui.js?v=14315728748061966649";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14315728748061966649";
-import { renderMarkdown } from "./markdown.js?v=14315728748061966649";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14315728748061966649";
-import { createReadingRoom } from "./reading.js?v=14315728748061966649";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14315728748061966649";
-import { createVoiceSettings } from "./voice-settings.js?v=14315728748061966649";
-import { installSelectSheet } from "./select-sheet.js?v=14315728748061966649";
+const FRONTEND_BUILD = "2789176671040533145";
+import { createSummaryUi } from "./summary-ui.js?v=2789176671040533145";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2789176671040533145";
+import { renderMarkdown } from "./markdown.js?v=2789176671040533145";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2789176671040533145";
+import { createReadingRoom } from "./reading.js?v=2789176671040533145";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2789176671040533145";
+import { createVoiceSettings } from "./voice-settings.js?v=2789176671040533145";
+import { installSelectSheet } from "./select-sheet.js?v=2789176671040533145";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -25,6 +25,7 @@ const ROUTES = [
   ["claude_code_cli", "Claude Code CLI", "claude"],
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
+  ["siwc", "ChatGPT 订阅 · SIWC", "claude"],
 ];
 let login;
 const startup = document.querySelector("#startup");
@@ -577,7 +578,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=14315728748061966649";
+import { createMindUI } from "./mind-ui.js?v=2789176671040533145";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -3010,7 +3011,7 @@ function availableChatModels(purpose = "chat") {
       continue;
     }
     for (const profile of config.profiles || []) {
-      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
+      if (!profile.model || !(config.provider_id === "siwc" ? config.authorization?.sharing : profile.api_key_configured) || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
       items.push({
         provider_id: config.provider_id,
         profile_id: profile.id,
@@ -3205,7 +3206,7 @@ async function switchChatProvider(item) {
     if (!response.ok) throw new Error(result.error || "模型切换失败");
     chatModelSettings = result.chat_model;
   }
-  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
+  if (["anthropic_compatible", "openai_compatible", "siwc"].includes(item.provider_id) && item.profile_id) {
     const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
     if (!response.ok) throw new Error("模型配置切换失败。");
     settingsData = (await response.json()).claude;
@@ -3457,7 +3458,9 @@ function renderModelConnectionOverview() {
   const profiles = [];
   const connections = new Map();
   for (const [id, label] of ROUTES) {
-    if (["openai_compatible", "anthropic_compatible"].includes(id)) {
+    if (id === "siwc") {
+      if (modelManagerKind === "llm" || modelManagerMode === "manage") profiles.push({provider:id, type:label, id:"", name:"ChatGPT 订阅 · SIWC", sub:settingsData.find(item => item.provider_id === id)?.authorization?.sharing ? "已授权 · 管理模型和推理级别" : "登录或重新授权", current:providerId === id});
+    } else if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
         if (modelManagerMode === "use" && (profile.model_kind || "llm") !== modelManagerKind) continue;
@@ -3513,6 +3516,7 @@ function renderModelConnectionOverview() {
       if(settingsProvider.disabled||modelSwitchPending)return;
       if(modelManagerMode==="use"){
         if(profile.provider==="codex"){await openModelSheet();return;}
+        if(profile.provider==="siwc"){openModelEditor("siwc");return;}
         modelSwitchPending=true;button.disabled=true;
         const status=document.querySelector("#modelSelectionStatus");
         try{
@@ -3579,7 +3583,7 @@ function renderModelConnectionOverview() {
   useButton.classList.toggle("hidden", isNew);
   useButton.textContent = selected?.model_kind && selected.model_kind !== "llm"
     ? `设为${MODEL_KIND_LABELS[selected.model_kind]}模型` : "切换对话到此模型";
-  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
+  useButton.disabled = (selectedProvider === "siwc" && (!selected || !settingsData.find(item => item.provider_id === "siwc")?.authorization?.sharing)) || settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
 }
 
 function modelDeleteButton(label, provider, scope, identifier) {
@@ -3692,6 +3696,8 @@ function showProviderFields(profileId) {
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
   document.querySelector("#settingsProfile").value = profileId ?? config?.active_profile_id ?? "";
   showProfileFields();
+  document.querySelector("#siwcFields").classList.toggle("hidden", provider !== "siwc");
+  if (provider === "siwc") renderSIWC();
   settingsMessage.textContent = "";
 }
 
@@ -3741,6 +3747,15 @@ function selectSharedModelConnection(value) {
 }
 
 function showProfileFields() {
+  document.querySelector("#siwcFields").classList.toggle("hidden", settingsProvider.value !== "siwc");
+  document.querySelector("#saveSettings").classList.toggle("hidden", settingsProvider.value === "siwc");
+  if (settingsProvider.value === "siwc") {
+    document.querySelector("#settingsProviderRow").classList.remove("hidden");
+    document.querySelector("#modelEditTitle").textContent = "ChatGPT 订阅授权";
+    renderSIWC();
+    renderModelConnectionOverview();
+    return;
+  }
   sourceModelProfileId = "";
   apiKey.value = "";
   const config = settingsData.find(item => item.provider_id === settingsProvider.value);
@@ -5782,6 +5797,74 @@ imageTestResume.onclick = () => {
 imageTestReferencePick.onclick = () => imageTestReferenceInput.click();
 imageTestReferenceInput.addEventListener("change", () => { void addImageTestReferenceFiles(imageTestReferenceInput); });
 imageForm.elements.edit_enabled.addEventListener("change", updateImageTestReferenceState);
+
+let siwcPoll = null;
+function renderSIWC() {
+  const config = settingsData.find(item => item.provider_id === "siwc");
+  const authorization = config?.authorization || {};
+  const labels = {connected:"已连接", disconnected:"未授权", connecting:"等待浏览器授权", reauth_required:"授权已失效，请重新授权"};
+  document.querySelector("#siwcStatus").textContent = `${labels[authorization.status] || "未授权"}${authorization.sharing ? " · ChatGPT plan usage 已开启" : " · 未开启订阅调用"}${authorization.error ? " · " + authorization.error : ""}`;
+  const selected = document.querySelector("#settingsProfile").value || config?.active_profile_id || "";
+  const profileSelect = document.querySelector("#settingsProfile");
+  profileSelect.replaceChildren(new Option("选择模型", ""), ...(config?.profiles || []).map(p => new Option(p.display_name || p.model, p.id)));
+  profileSelect.value = selected;
+  const models = document.querySelector("#siwcModel");
+  models.replaceChildren(new Option("选择授权目录中的模型", ""), ...(config?.profiles || []).map(p => new Option(p.display_name || p.model, p.id)));
+  models.value = selected;
+  const profile = config?.profiles?.find(p => p.id === selected);
+  const efforts = document.querySelector("#siwcReasoning");
+  efforts.replaceChildren(new Option(profile?.default_reasoning_effort ? `服务端默认 · ${profile.default_reasoning_effort}` : "服务端默认", ""), ...(profile?.supported_reasoning_efforts || []).map(e => new Option(REASONING_LABELS[e] || e, e)));
+  efforts.value = profile?.reasoning_effort || "";
+  efforts.disabled = !profile || !authorization.sharing;
+  document.querySelector("#siwcLogout").disabled = authorization.status === "disconnected";
+  document.querySelector("#siwcModels").disabled = !authorization.sharing;
+  document.querySelector("#useProvider").disabled = !profile || !authorization.sharing || modelSwitchPending;
+}
+async function siwcRequest(path, method = "POST", body) {
+  const response = await fetch(`${API}/app/settings/siwc${path}`, {method, headers:{"Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "订阅授权操作失败");
+  if (result.claude) settingsData = result.claude;
+  return result;
+}
+async function pollSIWC() {
+  try {
+    const result = await siwcRequest("", "GET");
+    const config = settingsData.find(item => item.provider_id === "siwc");
+    if (config) config.authorization = result;
+    renderSIWC();
+    if (result.status === "connecting") {siwcPoll = setTimeout(pollSIWC, 2000); return;}
+    document.querySelector("#siwcAuthorize").classList.add("hidden");
+    if (result.sharing) {await siwcRequest("/models"); renderSIWC(); renderModelConnectionOverview();}
+  } catch(error) {settingsMessage.textContent = error.message;}
+}
+document.querySelector("#siwcLogin").addEventListener("click", async () => {
+  const button = document.querySelector("#siwcLogin");button.disabled = true;
+  try {
+    const result = await siwcRequest("/login");
+    if (!result.authorization_url) throw new Error(result.error || "未能建立授权，请重试");
+    const link = document.querySelector("#siwcAuthorize");
+    link.href = result.authorization_url;link.classList.remove("hidden");
+    settingsMessage.textContent = "请点击授权链接，在手机浏览器完成登录，然后返回此页。";
+    clearTimeout(siwcPoll);siwcPoll = setTimeout(pollSIWC, 2000);
+  } catch(error) {settingsMessage.textContent = error.message;} finally {button.disabled = false;}
+});
+document.querySelector("#siwcLogout").addEventListener("click", async () => {
+  clearTimeout(siwcPoll);
+  try {await siwcRequest("/logout");} catch(error) {settingsMessage.textContent = error.message;}
+  document.querySelector("#siwcAuthorize").classList.add("hidden");
+  await pollSIWC();
+});
+document.querySelector("#siwcModels").addEventListener("click", async () => {
+  try {await siwcRequest("/models");renderSIWC();renderModelConnectionOverview();} catch(error) {settingsMessage.textContent = error.message;}
+});
+document.querySelector("#siwcModel").addEventListener("change", event => {
+  document.querySelector("#settingsProfile").value = event.target.value;renderSIWC();
+});
+document.querySelector("#siwcReasoning").addEventListener("change", async event => {
+  try {await siwcRequest("/reasoning", "PUT", {model:document.querySelector("#siwcModel").value, effort:event.target.value});} catch(error) {settingsMessage.textContent = error.message;}
+  renderSIWC();
+});
 const capabilityCenter = document.querySelector("#capabilityCenter");
 let capabilityData = null;
 let capabilityTab = "capabilities";

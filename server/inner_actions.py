@@ -176,7 +176,7 @@ def validate_config(value,registry):
     c["conversation_id"]=text_field(c["conversation_id"],200)
     for field in MODEL_FIELDS:
         c[field] = text_field(c[field], 200)
-    if c["model_provider"] not in {"follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+    if c["model_provider"] not in {"follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc"}:
         raise ValueError("模型来源无效")
     if c["model_provider"] == "follow":
         c.update(profile_id="", model="")

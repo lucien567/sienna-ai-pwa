@@ -1,0 +1,106 @@
+// Credentials stay in this trusted local process and never cross the stdout protocol.
+import {mkdir, readFile, writeFile, rename, chmod, lstat} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import lockfile from 'proper-lockfile';
+import OpenAI from 'openai';
+import {authorize, refreshConnection, revokeConnection} from './vendor/oauth.js';
+import {responseBody, chatResponse} from './adapter.mjs';
+
+process.umask(0o077);
+const dir = resolve(process.argv[2]);
+const operation = process.argv[3];
+const send = value => process.stdout.write(JSON.stringify(value)+'\n');
+const read = async name => {try {return JSON.parse(await readFile(join(dir,name),'utf8'));} catch(e) {if(e.code==='ENOENT')return null;throw e;}};
+async function save(name, value) {
+  const path=join(dir,name), temp=path+'.'+randomUUID()+'.tmp';
+  await writeFile(temp,JSON.stringify(value),{mode:0o600,flag:'wx'}); await rename(temp,path);
+}
+const session = c => ({status:c?.status || 'disconnected', sharing:c?.status==='connected' && !!c.credentials && c.scopes.includes('chatgpt.tokens.use.direct')});
+const invalidCodes = new Set(['invalid_grant','invalid_refresh_token','token_expired','refresh_token_expired','refresh_token_invalidated','refresh_token_reused','invalid_token','invalid_api_key','account_mismatch','invalid_id_token']);
+async function credentials() {
+  let c=await read('connection.json');
+  if (!session(c).sharing) throw Object.assign(new Error(), {code:'sign_in_required'});
+  if (c.pendingRefresh || c.credentials.expiresAt <= Date.now()+60000) {
+    const earliest=c.credentials.earliestRefreshAt;
+    const earliestMs=typeof earliest==='number' ? earliest*1000 : Date.parse(earliest || '') || 0;
+    if (!c.pendingRefresh && earliestMs>Date.now()) {
+      if(c.credentials.expiresAt<=Date.now())throw Object.assign(new Error(),{code:'refresh_not_ready'});
+      return c;
+    }
+    c=await refreshConnection(c,AbortSignal.timeout(60000),async rotation => {
+      c={...c,pendingRefresh:rotation}; await save('connection.json',c);
+    });
+    await save('connection.json',c);
+  }
+  return c;
+}
+async function run() {
+  await mkdir(dir,{recursive:true,mode:0o700});
+  if ((await lstat(dir)).isSymbolicLink()) throw Object.assign(new Error(),{code:'unsafe_storage'});
+  await chmod(dir,0o700);
+  const release=await lockfile.lock(dir,{realpath:false,stale:30000,retries:{retries:90,minTimeout:1000,maxTimeout:1000}});
+  try {
+    if(operation==='status') {send({result:session(await read('connection.json'))});return;}
+    if(operation==='login') {
+      let host=await read('host.json');
+      if(!host){host='urn:uuid:'+randomUUID();await save('host.json',host);}
+      const previous=await read('connection.json') || await read('registration.json');
+      const c=await authorize({appName:'Sienna Home',appId:'sienna-home-siwc',redirectPort:0,sendHostId:true,
+        openBrowser:url=>send({authorization_url:url})},previous,host,AbortSignal.timeout(15*60000),{
+        reconsent:Boolean(previous?.clientId),
+        onRegistration:async clientId=>save('registration.json',{version:1,clientId,status:'disconnected',scopes:[],savedAt:new Date().toISOString()}),
+      });
+      await save('connection.json',c);send({result:session(c)});return;
+    }
+    if(operation==='logout') {
+      const c=await read('connection.json');
+      let failure;
+      try {if(c?.credentials || c?.pendingRefresh)await revokeConnection(c);} catch(e) {failure=e;}
+      if(c)await save('connection.json',{version:1,clientId:c.clientId,status:'disconnected',scopes:[],savedAt:new Date().toISOString()});
+      if(failure)throw failure;
+      send({result:{status:'disconnected',sharing:false}});return;
+    }
+    const c=await credentials();
+    if(operation==='models') {
+      const r=await fetch('https://api.openai.com/v1/models',{headers:{authorization:`Bearer ${c.credentials.accessToken}`},redirect:'error',signal:AbortSignal.timeout(60000)});
+      if(!r.ok)throw Object.assign(new Error(),{status:r.status,code:r.status===401?'invalid_token':'model_catalog_failed'});
+      const data=await r.json();
+      if(!Array.isArray(data.models))throw Object.assign(new Error(),{code:'invalid_model_catalog'});
+      // Only advertised, selectable API models enter Home's model configuration.
+      const models=data.models.filter(m=>m.visibility==='list' && m.supported_in_api===true && typeof m.slug==='string').map(m=>({
+        id:m.slug,model:m.slug,display_name:m.display_name || m.slug,input_modalities:m.input_modalities || [],
+        supported_reasoning_efforts:(m.supported_reasoning_levels || []).map(r=>r.effort),default_reasoning_effort:m.default_reasoning_level || '',
+      }));
+      await save('models.json',models);send({result:models});return;
+    }
+    if(operation!=='infer')throw Object.assign(new Error(),{code:'unsupported_operation'});
+    let source='';for await(const chunk of process.stdin)source+=chunk;
+    const body=JSON.parse(source);
+    const model=(await read('models.json') || []).find(m=>m.model===body.model);
+    if(!model)throw Object.assign(new Error(),{code:'model_not_available'});
+    if(body.reasoning_effort && !model.supported_reasoning_efforts.includes(body.reasoning_effort))throw Object.assign(new Error(),{code:'unsupported_reasoning_effort'});
+    const client=new OpenAI({apiKey:c.credentials.accessToken,baseURL:'https://api.openai.com/v1',organization:null,project:null,
+      maxRetries:0,logLevel:'off',fetchOptions:{redirect:'error'},defaultHeaders:{authorization:`Bearer ${c.credentials.accessToken}`,'openai-organization':null,'openai-project':null}});
+    const stream=await client.responses.create(responseBody(body),{signal:AbortSignal.timeout(Number.isSafeInteger(body._timeout_ms) && body._timeout_ms > 0 ? body._timeout_ms : 180000)});
+    let completed;
+    for await(const event of stream) {
+      if(event.type==='response.output_text.delta')send({delta:event.delta});
+      if(event.response?.usage)send({usage:event.response.usage,model:event.response.model});
+      if(event.type==='response.completed')completed=event.response;
+      if(['response.failed','response.incomplete','error'].includes(event.type))throw Object.assign(new Error(),{code:event.response?.error?.code || event.code || event.type});
+    }
+    if(!completed)throw Object.assign(new Error(),{code:'stream_interrupted'});
+    send({result:chatResponse(completed)});
+  } catch(e) {
+    if(invalidCodes.has(e.code) || e.status===401) {
+      const c=await read('connection.json');
+      if(c)await save('connection.json',{version:1,clientId:c.clientId,status:'reauth_required',scopes:[],savedAt:new Date().toISOString()});
+    }
+    throw e;
+  } finally {await release();}
+}
+try {await run();} catch(e) {
+  const code=typeof e.code==='string' && /^[a-zA-Z0-9_.-]{1,100}$/.test(e.code) ? e.code : 'siwc_unavailable';
+  send({error:{code,status:e.status}});process.exitCode=1;
+}
