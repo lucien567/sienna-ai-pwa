@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {get,createServer} from 'node:http';
+import {once} from 'node:events';
 import {responseBody,chatResponse} from './adapter.mjs';
 
 async function fixture({expired=false}={}) {
@@ -48,6 +49,13 @@ test('SDK streams completion and original usage, while rejecting truncated SSE',
   assert.equal(final.usage.input_tokens_details.cache_write_tokens,2);
   assert.equal((await run(dir,'infer',body,'truncated')).events.at(-1).error.code,'stream_interrupted');
 });
+test('SDK connection errors preserve the underlying transport code without retry',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const result=await run(dir,'infer',{model:'fixture-model',messages:[{role:'user',content:'Hello'}]},'connection-error');
+  assert.equal(result.code,1);
+  assert.equal(result.events.at(-1).error.code,'UND_ERR_CONNECT_TIMEOUT');
+  assert.equal(result.events.at(-1).error.type,'Error');
+});
 test('refresh rotates and verifies credentials, invalid refresh requires reauthorization',async()=>{
   const dir=await fixture({expired:true});
   assert.equal((await run(dir,'models')).code,0);
@@ -80,6 +88,18 @@ test('occupied callback port fails explicitly without choosing another redirect'
     assert.equal(result.events.at(-1).error.code,'callback_port_unavailable');
     assert.ok(!result.events.some(e=>e.authorization_url));
   } finally {await new Promise(resolve=>server.close(resolve));}
+});
+test('pending browser authorization does not block an already connected inference',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const child=spawn(process.execPath,['--import',new URL('./test-fixture.mjs',import.meta.url).pathname,new URL('./bridge.mjs',import.meta.url).pathname,dir,'login'],{env:process.env});
+  const closed=once(child,'close');
+  try {
+    const [line]=await once(child.stdout,'data');
+    assert.ok(JSON.parse(String(line)).authorization_url);
+    const result=await run(dir,'infer',{model:'fixture-model',messages:[{role:'user',content:'Hello'}]},'lock-no-wait');
+    assert.equal(result.code,0,JSON.stringify(result.events));
+    assert.equal(result.events.at(-1).result.choices[0].message.content,'Fixture reply.');
+  } finally {child.kill();await closed;}
 });
 for (const mismatch of [false,true]) test(`fresh OAuth validates identity and nonce (mismatch=${mismatch})`,async()=>{
   const dir=await mkdtemp(join(tmpdir(),'siwc-login-test-'));

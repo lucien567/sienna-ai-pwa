@@ -155,6 +155,15 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer["choices"][0]["message"]["content"], "Fixture reply.")
         self.assertEqual(answer["usage"]["total_tokens"], 22)
 
+    def test_early_bridge_error_is_not_hidden_by_large_input_broken_pipe(self):
+        import sys
+        client = self.executor.siwc
+        command = [sys.executable, "-c", 'print(\'{"error":{"code":"ELOCKED"}}\', flush=True)']
+        with patch.object(client, "command", return_value=command):
+            with self.assertRaises(SIWCError) as raised:
+                client.run("infer", {"messages": [{"role": "user", "content": "x" * 1024 * 1024}]})
+        self.assertEqual(raised.exception.code, "ELOCKED")
+
     async def test_explicit_login_replaces_pending_browser_session(self):
         client = self.executor.siwc
         original = client.command

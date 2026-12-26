@@ -18,6 +18,11 @@ async function save(name, value) {
 }
 const session = c => ({status:c?.status || 'disconnected', sharing:c?.status==='connected' && !!c.credentials && c.scopes.includes('chatgpt.tokens.use.direct')});
 const invalidCodes = new Set(['invalid_grant','invalid_refresh_token','token_expired','refresh_token_expired','refresh_token_invalidated','refresh_token_reused','invalid_token','invalid_api_key','account_mismatch','invalid_id_token']);
+const acquireLock = () => lockfile.lock(dir,{realpath:false,stale:30000,retries:{retries:90,minTimeout:1000,maxTimeout:1000}});
+async function saveLocked(name,value) {
+  const release=await acquireLock();
+  try {await save(name,value);} finally {await release();}
+}
 async function credentials() {
   let c=await read('connection.json');
   if (!session(c).sharing) throw Object.assign(new Error(), {code:'sign_in_required'});
@@ -39,18 +44,22 @@ async function run() {
   await mkdir(dir,{recursive:true,mode:0o700});
   if ((await lstat(dir)).isSymbolicLink()) throw Object.assign(new Error(),{code:'unsafe_storage'});
   await chmod(dir,0o700);
-  const release=await lockfile.lock(dir,{realpath:false,stale:30000,retries:{retries:90,minTimeout:1000,maxTimeout:1000}});
+  let release=await acquireLock();
   try {
     if(operation==='status') {send({result:session(await read('connection.json'))});return;}
     if(operation==='login') {
       let host=await read('host.json');
       if(!host){host='urn:uuid:'+randomUUID();await save('host.json',host);}
       const previous=await read('connection.json') || await read('registration.json');
+      // Browser consent can take minutes. Keep existing credentials usable while
+      // waiting; only local registration/connection writes need this shared lock.
+      await release();release=async()=>{};
       const c=await authorize({appName:'Sienna Home',appId:'sienna-home-siwc',redirectPort:18956,sendHostId:true,
         openBrowser:url=>send({authorization_url:url})},previous,host,AbortSignal.timeout(15*60000),{
         reconsent:Boolean(previous?.clientId),
-        onRegistration:async clientId=>save('registration.json',{version:1,clientId,status:'disconnected',scopes:[],savedAt:new Date().toISOString()}),
+        onRegistration:async clientId=>saveLocked('registration.json',{version:1,clientId,status:'disconnected',scopes:[],savedAt:new Date().toISOString()}),
       });
+      release=await acquireLock();
       await save('connection.json',c);send({result:session(c)});return;
     }
     if(operation==='logout') {
@@ -94,6 +103,7 @@ async function run() {
     send({result:chatResponse(completed)});
   } catch(e) {
     if(invalidCodes.has(e.code) || e.status===401) {
+      if(operation==='login')release=await acquireLock();
       const c=await read('connection.json');
       if(c)await save('connection.json',{version:1,clientId:c.clientId,status:'reauth_required',scopes:[],savedAt:new Date().toISOString()});
     }
@@ -101,6 +111,9 @@ async function run() {
   } finally {await release();}
 }
 try {await run();} catch(e) {
-  const code=typeof e.code==='string' && /^[a-zA-Z0-9_.-]{1,100}$/.test(e.code) ? e.code : 'siwc_unavailable';
-  send({error:{code,status:e.status}});process.exitCode=1;
+  const safe=value=>typeof value==='string' && /^[a-zA-Z0-9_.-]{1,100}$/.test(value) ? value : undefined;
+  const cause=safe(e.cause?.cause?.code) || safe(e.cause?.code);
+  const status=Number.isInteger(e.status) ? e.status : undefined;
+  const code=safe(e.code) || cause || (status ? `http_${status}` : 'siwc_unavailable');
+  send({error:{code,status,type:safe(e.name),cause_code:cause}});process.exitCode=1;
 }

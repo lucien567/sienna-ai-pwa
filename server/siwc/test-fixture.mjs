@@ -1,5 +1,10 @@
 // Offline test transport. Loaded only by `node --import` in test.mjs.
 import {generateKeyPair, exportJWK, SignJWT} from 'jose';
+import lockfile from 'proper-lockfile';
+if(process.env.SIWC_FIXTURE==='lock-no-wait') {
+  const lock=lockfile.lock;
+  lockfile.lock=(path,options)=>lock(path,{...options,retries:0});
+}
 const {publicKey,privateKey}=await generateKeyPair('RS256');
 const key={...await exportJWK(publicKey),kid:'fixture',use:'sig',alg:'RS256'};
 const issuer='https://auth.openai.com';
@@ -27,6 +32,7 @@ globalThis.fetch=async (url,options={}) => {
     {slug:'non-api-model',visibility:'list',supported_in_api:false},
   ]});
   if(address==='https://api.openai.com/v1/responses') {
+    if(process.env.SIWC_FIXTURE==='connection-error')throw new TypeError('synthetic network failure',{cause:Object.assign(new Error(),{code:'UND_ERR_CONNECT_TIMEOUT'})});
     const body=JSON.parse(options.body);
     if(body.store!==false || body.stream!==true || !Array.isArray(body.input))throw new Error('invalid wire body');
     if(body.tools?.some(tool=>tool.type!=='namespace'))throw new Error('non-namespace tool');

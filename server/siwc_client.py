@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
 import subprocess
 
 from server.model_calls import UpstreamModelError, observe_stream_usage
+
+_LOG = logging.getLogger(__name__)
 
 
 class SIWCError(UpstreamModelError):
@@ -69,8 +72,18 @@ class SIWCClient:
         with subprocess.Popen(self.command(operation), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, env=self.environment()) as process:
             try:
-                process.stdin.write(json.dumps(body or {}, ensure_ascii=False))
-                process.stdin.close()
+                input_failed = False
+                try:
+                    process.stdin.write(json.dumps(body or {}, ensure_ascii=False))
+                except BrokenPipeError:
+                    input_failed = True
+                finally:
+                    try:
+                        process.stdin.close()
+                    except BrokenPipeError:
+                        input_failed = True
+                # A bridge can reject before reading stdin (for example ELOCKED).
+                # Read its structured error instead of misreporting a pipe as HTTPS.
                 for line in process.stdout:
                     event = json.loads(line)
                     if "usage" in event:
@@ -78,11 +91,15 @@ class SIWCClient:
                     if "delta" in event and on_delta:
                         on_delta(event["delta"])
                     if "error" in event:
+                        details = event["error"]
+                        _LOG.warning("siwc_bridge_error operation=%s code=%s status=%s type=%s cause=%s",
+                                     operation, details.get("code"), details.get("status"),
+                                     details.get("type"), details.get("cause_code"))
                         raise SIWCError(event["error"]["code"])
                     if "result" in event:
                         result = event["result"]
                 code = process.wait(timeout=5)
-                if code or result is None:
+                if input_failed or code or result is None:
                     raise SIWCError("sdk_process_failed")
                 return result
             finally:
