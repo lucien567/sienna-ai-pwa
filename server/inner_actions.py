@@ -13,6 +13,7 @@ from server.memory_observability import safe_error
 from server.drives import DriveEngine, active_drives, complete_action, config_from_db, model_drive_state
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
+from server.chat_sources import merge_sources
 from server.message_reply import REPLY_GUIDE, attach_replies
 
 LOG=logging.getLogger(__name__)
@@ -703,7 +704,7 @@ class ActionService:
                     if status == "execute":
                         status, result = execute_intent(db, row, action, body, result, c, at,
                             storage=self.storage, present_reply=self.present_reply, visual_service=self.visual_service,
-                            decision_id=item["decision_id"], appointment=True)
+                            decision_id=item["decision_id"], appointment=True, sources=details.get("sources"))
                         receipt = db.execute("SELECT message_id FROM action_receipts WHERE source=?", (f"intent:{row['id']}",)).fetchone()
                         if receipt and receipt[0]:
                             published = dict(db.execute("SELECT * FROM messages WHERE id=?", (receipt[0],)).fetchone())
@@ -763,7 +764,8 @@ class ActionService:
                 elif status == "execute":
                     execution_status, execution_result = execute_intent(db, row, action, body, result, c, at,
                                                                          storage=self.storage, present_reply=self.present_reply,
-                                                                         visual_service=self.visual_service, decision_id=item["decision_id"])
+                                                                         visual_service=self.visual_service, decision_id=item["decision_id"],
+                                                                         sources=details.get("sources"))
                     details = {**details, "execution": {"action": action, "status": execution_status,
                                                         "result": execution_result, "at": stamp(at)}}
                     if action == "send_message" and execution_status == "succeeded":
@@ -800,6 +802,7 @@ class ActionService:
                 return
             details = {}
             answer = None
+            hook_sources: list[dict[str, str]] = []
             try:
                 payload = {k:item[k] for k in ("reason", "topic", "tone", "drive", "capabilities",
                                                 "expires_at", "due_intents", "intents", "capability_status",
@@ -821,15 +824,24 @@ class ActionService:
                                                frozenset(item["capabilities"]), item["claimed_at"], bool(item.get("appointment_id")))
                 prompt = HOOK_DECISION_RULES + "\n" + json.dumps(payload, ensure_ascii=False)
                 async with asyncio.timeout(90) as timer:
+                    def observe_hook_sources(sources):
+                        nonlocal hook_sources
+                        hook_sources = merge_sources(hook_sources, sources)
+
                     with call_scope("appointment" if item.get("appointment_id") else "hook", item["conversation_id"], related_id=item["decision_id"],
                                     automatic=True, deadline=timer.when(), eligible_at=item["claimed_at"],
-                                    storage=self.storage):
+                                    storage=self.storage, observe_sources=observe_hook_sources):
                         answer = await self.generate(prompt, item["conversation_id"], {
                             **item["model_options"],
                             "hook_turn_data": payload,
                             "observe": details.update,
                             "hook_context": hook_context,
                         })
+                hook_sources = merge_sources(hook_sources, getattr(hook_context, "sources", None))
+                if isinstance(answer, dict) and answer.get("_sources"):
+                    hook_sources = merge_sources(hook_sources, answer.get("_sources"))
+                if hook_sources:
+                    details["sources"] = hook_sources
                 obj = parse_background_json(answer)
                 decision, action, reason, body, defer_minutes = parse_decision(
                     obj, item["capabilities"], default=item["action"], authorized=item["authorized"]
@@ -1307,7 +1319,7 @@ def defer_intent(db, row, action, reason, settings, at, defer_minutes):
     return stamp(next_at) if status == "pending" else None
 
 
-def execute_intent(db, row, action, body, reason, settings, at, message_id=None, *, storage=None, present_reply=None, visual_service=None, decision_id=None, appointment=False):
+def execute_intent(db, row, action, body, reason, settings, at, message_id=None, *, storage=None, present_reply=None, visual_service=None, decision_id=None, appointment=False, sources=None):
     if action not in (authorized_actions(settings) if appointment else available_actions(db, settings, at)):
         status, result = "cancelled", "行动授权或冷却状态已变化"
     elif action == "write":
@@ -1325,6 +1337,8 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
             if present_reply:
                 body, presentation = present_reply(body, row["conversation_id"])
             body = attach_replies(db, row["conversation_id"], body, presentation)
+            if sources:
+                presentation["sources"] = sources
             if not body:
                 raise ValueError("主动消息没有可交付正文")
             from server.collections import prepare_shares

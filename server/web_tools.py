@@ -218,7 +218,13 @@ def parse_search_json(payload: object, query: str, max_results: int = 5) -> list
         if not _relevant(terms, title, snippet, url):
             continue
         seen.add(url)
-        results.append({"title": title, "url": url, "snippet": snippet})
+        result = {"title": title, "url": url, "snippet": snippet}
+        for key in ("publishedDate", "published_at", "date"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                result["published_at"] = value.strip()[:60]
+                break
+        results.append(result)
     if not results:
         raise WebToolError("搜索结果与查询不相关" if raw else "搜索服务没有返回可解析的结果")
     return results
@@ -252,6 +258,7 @@ class _PageParser(HTMLParser):
         self.title_parts: list[str] = []
         self.h1_parts: list[str] = []
         self.parts: list[str] = []
+        self.published_at = ""
         self._skip_depth = 0
         self._in_title = False
         self._in_h1 = False
@@ -260,6 +267,15 @@ class _PageParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
+        attributes = dict(attrs)
+        if tag == "meta" and not self.published_at:
+            name = str(attributes.get("property") or attributes.get("name") or attributes.get("itemprop") or "").lower()
+            if name in {"article:published_time", "datepublished", "publishdate", "pubdate", "date", "og:published_time"}:
+                content = _one_line(str(attributes.get("content") or ""))
+                if content:
+                    self.published_at = content[:60]
+        elif tag == "time" and not self.published_at and attributes.get("datetime"):
+            self.published_at = _one_line(str(attributes.get("datetime") or ""))[:60]
         if tag in SKIP_TAGS:
             self._skip_depth += 1
             return
@@ -324,9 +340,11 @@ def extract_page(html: str, content_type: str, source: str, max_chars: int = DEF
         parser.close()
         title = _one_line("".join(parser.title_parts)) or _one_line("".join(parser.h1_parts))
         body = _normalize_body(parser.parts)
+        published_at = parser.published_at
     else:
         title = ""
         body = _normalize_body([html])
+        published_at = ""
     title = title[:300] or (urlsplit(source).hostname or source)
     body = body.strip()
     if not body:
@@ -338,6 +356,7 @@ def extract_page(html: str, content_type: str, source: str, max_chars: int = DEF
         "text": body[:max_chars],
         "truncated": truncated,
         "content_type": content_type or "text/html",
+        "published_at": published_at,
         "notice": EXTERNAL_NOTICE,
     }
 

@@ -10,6 +10,7 @@ from server.capabilities import (
     center_catalog, chat_tools, compact_directory, read_skill, save_skill_note,
 )
 from server.codex_chat import _codex_events, build_codex_command
+from server.model_calls import call_scope
 from server.integrations import LocalExecutor
 from server.model_input import ModelInput
 from server.memory_tags import MEMORY_WRITING_RULES
@@ -108,6 +109,19 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             await call_chat_tool(self.continuity, EXECUTE, {
                 "capability": "web.fetch", "arguments": {"url": "https://example.com", "max_chars": 999999},
             })
+
+    async def test_public_web_tool_sources_reach_observe_sources_in_chat_tool_loop(self):
+        seen = []
+        with patch("server.capabilities.search_web", return_value={
+            "query": "旧港口", "engine": "searxng", "source": "https://searxng.world/search",
+            "results": [{"title": "灯塔", "url": "https://example.com/light", "snippet": "摘要"}],
+        }):
+            with call_scope("chat", "main", storage=self.storage, observe_sources=seen.append):
+                result = json.loads(await call_chat_tool(self.continuity, EXECUTE, {
+                    "capability": "web.search", "arguments": {"query": "旧港口"},
+                }))
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(seen[0][0]["url"], "https://example.com/light")
 
     def test_web_parsers_extract_search_and_page_with_limits(self):
         payload = {
@@ -325,3 +339,55 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatSourceTests(unittest.IsolatedAsyncioTestCase):
+    def test_sources_are_normalized_deduplicated_and_limited_to_real_web_urls(self):
+        from server.chat_sources import merge_sources, normalize_sources, sources_from_native_payload, sources_from_web_item
+        raw = [
+            {"url": "https://example.com/a#section", "title": "第一篇", "site_name": "Example", "site_icon": "https://example.com/i.png", "published_at": "2026-01-02"},
+            {"url": "https://example.com/a", "title": "重复"},
+            {"url": "javascript:alert(1)", "title": "坏链接"},
+            {"url": "https://www.example.org/b", "title": ""},
+        ]
+        self.assertEqual(normalize_sources(raw), [
+            {"url": "https://example.com/a#section", "title": "第一篇", "site_name": "Example",
+             "published_at": "2026-01-02", "source": "web", "site_icon": "https://example.com/i.png"},
+            {"url": "https://www.example.org/b", "title": "example.org", "site_name": "example.org",
+             "published_at": "", "source": "web"},
+        ])
+        merged = merge_sources(raw, [{"url": "https://www.example.org/c", "title": "第三篇", "source": "native"}])
+        self.assertEqual([item["url"] for item in merged], ["https://example.com/a#section", "https://www.example.org/b", "https://www.example.org/c"])
+        native = {"server_tool_calls": [{"calls": [{"kind": "search", "status": "completed", "action": {"sources": [
+            {"url": "https://example.com/n", "title": "原生", "site_name": "站点", "published_at": "2026-02-03"},
+        ]}}]}], "annotations": [{"type": "url_citation", "url_citation": {"url": "https://example.com/c", "title": "引用"}}]}
+        self.assertEqual([item["url"] for item in sources_from_native_payload(native)], ["https://example.com/n", "https://example.com/c"])
+        web_item = {"type": "webSearch", "results": [{"url": "https://example.com/w", "title": "网页搜索"}]}
+        self.assertEqual(sources_from_web_item(web_item)[0]["url"], "https://example.com/w")
+        self.assertEqual(sources_from_native_payload(web_item)[0]["url"], "https://example.com/w")
+
+    async def test_chat_reply_sources_persist_and_survive_history_reload(self):
+        from server.events import EventHub
+        from server.replies import ReplyCoordinator, public_message
+        from server.attachments import AttachmentStore
+
+        class Executor:
+            async def available_providers(self): return {"openai_compatible"}
+            def chat_settings(self, _): return {"stream_enabled": False}
+            async def execute(self, job):
+                return {"text": "已查资料。", "route": {"provider_id": "openai_compatible", "profile_id": "", "model": "mock"},
+                        "_sources": [{"url": "https://example.com/reply", "title": "回复来源", "source": "native"}]}
+            async def notify_reply(self, *_): pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            attachments = AttachmentStore(root / "uploads", 1024)
+            async def codex(*_): return {"text": "ok"}
+            coordinator = ReplyCoordinator(storage, attachments, EventHub(), Executor(), codex)
+            await coordinator.submit("main", "sienna", "codex", "openai_compatible", "查一下", [])
+            await coordinator.wait_idle("main")
+            history, _ = storage.history_page("main", None, 10)
+            reply = next(public_message(row) for row in history if row["role"] == "assistant")
+            self.assertEqual(reply["meta"]["presentation"]["sources"][0]["url"], "https://example.com/reply")
+            self.assertEqual(storage.message_by_id(reply["id"])["presentation"], json.dumps(reply["meta"]["presentation"], ensure_ascii=False))

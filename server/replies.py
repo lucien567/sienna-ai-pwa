@@ -24,6 +24,7 @@ from server.space_context import ActionStreamFilter, split_reply_actions, strip_
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.model_calls import BackgroundCallBlocked, background_state, call_scope, utc_stamp
+from server.chat_sources import merge_sources
 from server.provider_usage import USAGE_FIELDS, accumulate_usage
 from server.storage import ChatStorage
 from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, private_tag_counts, strip_memory_tags
@@ -639,16 +640,20 @@ class ReplyCoordinator:
 
         tool_outcomes: dict[str, Counter] = {}
         protocol_outcomes: dict[str, object] = {}
+        reply_sources: list[dict[str, str]] = []
 
         def observe_tool(operation: str, outcome: str) -> None:
             tool_outcomes.setdefault(operation, Counter())[outcome] += 1
+
+        def observe_sources(sources) -> None:
+            reply_sources[:] = merge_sources(reply_sources, sources)
 
         def model_scope():
             if independent_auto:
                 self._check_reading_background(automatic_eligible_at)
             return call_scope(model_source, conversation_id, message_id, task_id=model_task,
                               automatic=independent_auto, eligible_at=automatic_eligible_at, storage=self.storage,
-                              observe_capability=observe_tool)
+                              observe_capability=observe_tool, observe_sources=observe_sources)
 
         tool_started = continuation_started = None
         tool_seconds = continuation_seconds = 0.0
@@ -1135,6 +1140,10 @@ class ReplyCoordinator:
 
             if projection_diagnostics.get("history_notice"):
                 presentation["history_notice"] = projection_diagnostics["history_notice"]
+            result_sources = result.get("_sources") if isinstance(result, dict) else None
+            sources = merge_sources(reply_sources, result_sources)
+            if sources:
+                presentation["sources"] = sources
 
             mind_offered = memory_eligible and not independent_auto
             inside_outcome = protocol("inside", mind_offered, reported("inside"))

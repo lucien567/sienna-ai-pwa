@@ -646,6 +646,12 @@ async def _generate_isolated_text(
             elif event.kind == "completed":
                 completed = True
                 final_text = (event.final_agent_text if hook_context else "") or event.text
+            elif event.kind == "completed" and event.sources:
+                if action_observer is not None:
+                    action_observer({"sources": list(event.sources)})
+                scope = current_call.get()
+                if scope is not None and scope.observe_sources is not None:
+                    scope.observe_sources(list(event.sources))
             elif action_observer is not None and event.kind == "usage" and event.usage is not None:
                 action_observer({"usage": event.usage})
             elif action_observer is not None and event.kind == "reconnect_started":
@@ -679,6 +685,10 @@ async def _generate_isolated_text(
         "_usage_observer": usage_observer,
         **({"_action_call_observer": action_observer} if action_observer is not None else {}),
     })
+    if isinstance(answer, dict) and answer.get("_sources"):
+        scope = current_call.get()
+        if scope is not None and scope.observe_sources is not None:
+            scope.observe_sources(answer["_sources"])
     return str(answer.get("text") or "")
 
 
@@ -770,6 +780,7 @@ async def collect_codex_reply(
     context_items = model_input_context_items(model_input, for_api=True, layered=True)
     streamed_reply = ""
     completed_reply = ""
+    reply_sources: list[dict[str, object]] = []
     succeeded = False
     usage: dict[str, object] = {}
     context_observer = external.get("_context_prepared_observer")
@@ -831,6 +842,8 @@ async def collect_codex_reply(
                 elif event.get("type") == "done":
                     succeeded = event.get("ok") is True
                     completed_reply = str(event.get("text") or "")
+                    if isinstance(event.get("sources"), list):
+                        reply_sources = event["sources"]
         finally:
             await events.aclose()
             observer = external.get("_usage_observer")
@@ -846,7 +859,9 @@ async def collect_codex_reply(
         "drive_effects_keys": final_reply.count('"drive_effects"'),
     }
     return {"text": final_reply, "route": codex_route(selected_model),
-            "usage": normalize_codex_usage(usage), "capture": capture, **({"_chat_turn": chat} if chat else {})}
+            "usage": normalize_codex_usage(usage), "capture": capture,
+            **({"_chat_turn": chat} if chat else {}),
+            **({"_sources": reply_sources} if reply_sources else {})}
 
 
 async def prepare_provider_prompt(

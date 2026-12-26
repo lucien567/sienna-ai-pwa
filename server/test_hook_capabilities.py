@@ -442,3 +442,46 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(row["presentation"])["visual_jobs"][0]["status"], "failed")
         self.assertEqual(self.service.list()["decisions"][0]["visual_jobs"][0]["status"], "failed")
         self.assertEqual(len(self.requests), 1)
+
+
+
+# Standalone coverage shares the same mock-only fixture through explicit setup.
+class HookSourceDisplayTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = HookCapabilityTests.asyncSetUp
+    request = HookCapabilityTests.request
+    queue = HookCapabilityTests.queue
+    final = HookCapabilityTests.final
+    tools = HookCapabilityTests.tools
+    extension = HookCapabilityTests.extension
+    async def test_hook_message_saves_deduplicated_public_web_sources(self):
+        self.service.save_settings({"request_limit": 2})
+        search = {"query": "旧港口", "engine": "searxng", "source": "https://searxng.world/search",
+                  "results": [
+                      {"title": "灯塔资料", "url": "https://example.com/light", "snippet": "外部摘要"},
+                      {"title": "重复", "url": "https://example.com/light"},
+                  ]}
+        page = {"source": "https://example.com/light", "title": "灯塔资料", "text": "外部正文",
+                "truncated": False, "published_at": "2026-03-04"}
+        self.responses = [
+            self.tools(self.extension("web.search", query="旧港口"),
+                       self.extension("web.fetch", url="https://example.com/light")),
+            self.final({"decision": "execute", "action": "send_message", "body": "查到的资料"}),
+        ]
+        self.queue()
+        with patch("server.capabilities.search_web", return_value=search), \
+             patch("server.capabilities.fetch_page", return_value=page):
+            await self.service.tick()
+        self.publish.assert_awaited_once()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        presentation = json.loads(row["presentation"])
+        self.assertEqual(presentation["sources"], [{
+            "url": "https://example.com/light", "title": "灯塔资料", "site_name": "example.com",
+            "published_at": "2026-03-04", "source": "web.fetch",
+        }])
+
+    async def test_hook_without_sources_has_no_source_field(self):
+        self.responses = [self.final({"decision": "execute", "action": "send_message", "body": "没有联网"})]
+        self.queue()
+        await self.service.tick()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        self.assertNotIn("sources", json.loads(row["presentation"]))

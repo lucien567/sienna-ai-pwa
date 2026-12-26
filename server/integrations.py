@@ -35,6 +35,7 @@ from server.model_calls import (
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
 from server.reading import split_turn_context
 from server.reply_headers import daily_chat
+from server.chat_sources import merge_sources, sources_from_native_payload
 
 from server.model_input import (
     ModelInput,
@@ -873,6 +874,8 @@ class LocalExecutor:
                 config.setdefault("stream_enabled", self.chat.get("claude_stream_enabled") is True)
                 result = await self._execute_api(job, config, _protocol(provider, config))
             resolved_model = str(result.pop("resolved_model", "") or model)
+            if result.get("_sources"):
+                result["_sources"] = merge_sources(result["_sources"])
             provider = _protocol(provider, config)
             route = RouteSnapshot(
                 provider,
@@ -1275,11 +1278,12 @@ class LocalExecutor:
         native_search = any(tool.get("type") == _DEEPSEEK_WEB_SEARCH for tool in body.get("tools", []))
         reasoning_chunks: list[str] = []
         server_tool_calls = None
+        annotations = None
         with urlopen(request, timeout=120) as response:
             data_lines: list[str] = []
 
             def consume() -> None:
-                nonlocal finished, server_tool_calls
+                nonlocal finished, server_tool_calls, annotations
                 if not data_lines:
                     return
                 raw = "\n".join(data_lines)
@@ -1350,6 +1354,8 @@ class LocalExecutor:
                             reasoning_chunks.clear()
                         if isinstance(delta.get("server_tool_calls"), list):
                             server_tool_calls = delta["server_tool_calls"]
+                        if isinstance(delta.get("annotations"), list):
+                            annotations = delta["annotations"]
                     text = delta.get("content")
                     if isinstance(text, str) and text:
                         text_chunks.append(text)
@@ -1395,6 +1401,7 @@ class LocalExecutor:
                 "tool_calls": [calls[i] for i in sorted(calls)] if calls else [],
                 **({"reasoning_content": "".join(reasoning_chunks)} if reasoning_chunks else {}),
                 **({"server_tool_calls": server_tool_calls} if server_tool_calls is not None else {}),
+                **({"annotations": annotations} if annotations is not None else {}),
             }}],
             "usage": usage,
         }
@@ -1450,6 +1457,7 @@ class LocalExecutor:
             request_body["messages"][0] = system_message
 
         prefix: list[str] = []
+        native_sources: list[dict[str, str]] = []
         for step in range(5):
             final_step = step == 4
             if hook_context:
@@ -1489,6 +1497,8 @@ class LocalExecutor:
             choices = response.get("choices") if not anthropic else None
             first = choices[0] if isinstance(choices, list) and choices else {}
             message = first.get("message") if isinstance(first, dict) else None
+            if native_web_search:
+                native_sources = merge_sources(native_sources, sources_from_native_payload(response))
             calls = (
                 [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
                 if anthropic and isinstance(content, list) else
@@ -1512,6 +1522,11 @@ class LocalExecutor:
                         message["content"] = "\n\n".join(
                             [*prefix, str(message.get("content") or "")],
                         ).strip()
+                if native_sources:
+                    response["_sources"] = native_sources
+                    scope = current_call.get()
+                    if scope is not None and scope.observe_sources is not None:
+                        scope.observe_sources(native_sources)
                 return response
             if final_step:
                 if hook_context and remaining == 1:
@@ -1820,6 +1835,8 @@ class LocalExecutor:
             raise _connection_error(error) from error
         if native_result is not None:
             result = native_result
+            if result.get("_sources"):
+                result["_sources"] = merge_sources(result["_sources"])
         elif streaming:
             try:
                 stream_body = {**body, "stream": True}
@@ -1876,10 +1893,16 @@ class LocalExecutor:
             raise ProviderError(f"{provider} returned no text reply")
         thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
         report_completed_request()
+        response_sources = merge_sources(sources_from_native_payload(result)) if isinstance(result, dict) else []
+        if response_sources:
+            scope = current_call.get()
+            if scope is not None and scope.observe_sources is not None:
+                scope.observe_sources(response_sources)
         return {
             "text": reply.strip(),
             "thread_id": thread_id,
             "usage": accumulate_usage(usage_calls),
+            **({"_sources": response_sources} if response_sources else {}),
         }
 
     async def _execute_cli(self, job: dict[str, object], config: dict[str, str]) -> dict[str, object]:

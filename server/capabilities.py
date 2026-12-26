@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from server.visual_works import VISUAL_WORK_SIZE_GUIDE, VisualRead, works
 from server.native_memory_tools import CORE_INSTRUCTIONS, INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 from server.web_tools import WebToolError, fetch_page, search_web
+from server.chat_sources import merge_sources, sources_from_public_result
 
 CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
 TOOL_CHANNELS = CHAT_CHANNELS[:3]
@@ -528,6 +529,7 @@ class HookToolContext:
     actions: frozenset[str]
     eligible_at: str = ""
     appointment: bool = False
+    sources: list[dict[str, str]] = field(default_factory=list, compare=False, repr=False)
 
     def source(self):
         return {"conversation_id": self.conversation_id, "max_message_id": self.max_message_id,
@@ -601,6 +603,11 @@ class HookToolContext:
             else:
                 result = json.loads(answer)
             status = result.get("status", "succeeded") if isinstance(result, dict) else "succeeded"
+            operation_key = operation_id(operation) if isinstance(operation, str) else operation
+            if status == "succeeded" and operation_key in {"web.search", "web.fetch"}:
+                object.__setattr__(self, "sources", merge_sources(self.sources, sources_from_public_result(
+                    operation_key, result.get("result") if isinstance(result, dict) else None,
+                )))
             return answer
         except Exception as error:
             result = json.loads(tool_error(error))
@@ -687,7 +694,7 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
     from server.model_calls import current_call
     scope = current_call.get()
     observe = scope.observe_capability if scope else None
-    if observe is None:
+    if observe is None and (scope is None or scope.observe_sources is None):
         return await _call_chat_tool(continuity, name, arguments, current_message_id, hook_context=hook_context)
     operation = arguments.get("capability") if name == EXECUTE and isinstance(arguments, dict) else None
     operation = operation_id(operation) if isinstance(operation, str) else operation
@@ -696,8 +703,17 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
     try:
         result = await _call_chat_tool(continuity, name, arguments, current_message_id, hook_context=hook_context)
     except Exception as error:
-        observe(key, capability_error_outcome(error))
+        if observe is not None:
+            observe(key, capability_error_outcome(error))
         raise
+    if key in {"web.search", "web.fetch"} and scope.observe_sources is not None:
+        try:
+            payload = json.loads(result)
+            sources = sources_from_public_result(key, payload.get("result") if isinstance(payload, dict) else None)
+            if sources:
+                scope.observe_sources(sources)
+        except (TypeError, ValueError, AttributeError):
+            pass
     if key in {"appointment.create", "appointment.update"}:
         status = "scheduled"
     elif key == "appointment.cancel":
@@ -708,7 +724,8 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
         status = "submitted"
     else:
         status = "succeeded"
-    observe(key, status)
+    if observe is not None:
+        observe(key, status)
     return result
 
 

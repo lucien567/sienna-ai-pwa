@@ -497,7 +497,8 @@ async def stream_chat_events(
                 elif event.kind == "usage":
                     yield {"type": "usage", "usage": event.turn_usage or event.usage or {}}
                 elif event.kind == "completed":
-                    yield {"type": "done", "ok": True, "text": event.text}
+                    yield {"type": "done", "ok": True, "text": event.text,
+                           **({"sources": list(event.sources)} if event.sources else {})}
     except (CodexTurnTimeout, BackgroundCallBlocked):
         raise
     except Exception as error:

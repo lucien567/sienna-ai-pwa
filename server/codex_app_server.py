@@ -43,6 +43,7 @@ class CodexAppServerEvent:
     usage: dict | None = None
     turn_usage: dict | None = None
     final_agent_text: str = ""
+    sources: tuple[dict[str, str], ...] = ()
 
 
 class _TurnDeadline:
@@ -343,7 +344,17 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
     reasoning_started = False
     raw_text_started = False
     reconnecting = False
+    observed_sources: list[dict[str, str]] = []
     deadline = _TurnDeadline(total_timeout_seconds, no_progress_timeout_seconds)
+
+    def capture_sources(payload: dict) -> None:
+        from server.chat_sources import merge_sources, sources_from_native_payload
+        try:
+            found = sources_from_native_payload(payload)
+        except Exception:
+            found = []
+        if found:
+            observed_sources[:] = merge_sources(observed_sources, found)
 
     try:
         yield CodexAppServerEvent("app_server_started")
@@ -535,7 +546,10 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                 reconnecting = False
                 yield CodexAppServerEvent("reconnect_ended")
 
+            if method in {"item/started", "item/completed"} and isinstance(params.get("item"), dict):
+                capture_sources(params["item"])
             if method == "item/agentMessage/delta":
+                capture_sources(params)
                 delta = str(params.get("delta") or "")
                 if delta:
                     if not raw_text_started:
@@ -628,7 +642,8 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                         cursor.reason = "上下文用量缺失"
                 turn_completed = True
                 yield CodexAppServerEvent("completed", text=final_text if has_completed_text else "",
-                                          final_agent_text=next(reversed(agent_messages.values()), ""))
+                                          final_agent_text=next(reversed(agent_messages.values()), ""),
+                                          sources=tuple(observed_sources))
                 break
 
             if method:
