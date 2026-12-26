@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "8782632984446049313";
-import { createSummaryUi } from "./summary-ui.js?v=8782632984446049313";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8782632984446049313";
-import { renderMarkdown } from "./markdown.js?v=8782632984446049313";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=8782632984446049313";
-import { createReadingRoom } from "./reading.js?v=8782632984446049313";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8782632984446049313";
-import { createVoiceSettings } from "./voice-settings.js?v=8782632984446049313";
-import { installSelectSheet } from "./select-sheet.js?v=8782632984446049313";
+const FRONTEND_BUILD = "14315728748061966649";
+import { createSummaryUi } from "./summary-ui.js?v=14315728748061966649";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14315728748061966649";
+import { renderMarkdown } from "./markdown.js?v=14315728748061966649";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14315728748061966649";
+import { createReadingRoom } from "./reading.js?v=14315728748061966649";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14315728748061966649";
+import { createVoiceSettings } from "./voice-settings.js?v=14315728748061966649";
+import { installSelectSheet } from "./select-sheet.js?v=14315728748061966649";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=8782632984446049313";
+import { createMindUI } from "./mind-ui.js?v=14315728748061966649";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5167,7 +5167,7 @@ async function loadMemoryOrganizerSettings() {
       organizerRequest(organizerPath), refreshModelPickerSettings(),
     ]);
     fields.enabled.checked = settings.enabled;
-    for (const key of ["trigger_tokens", "rules"]) fields[key].value = settings[key];
+    fields.rules.value = settings.rules;
     const items = availableChatModels("organizer");
     if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
     renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
@@ -5199,7 +5199,6 @@ memoryOrganizerForm?.addEventListener("submit", async event => {
   try {
     await organizerRequest(organizerPath, "PUT", {
       enabled: fields.enabled.checked, ...selection,
-      trigger_tokens: fields.trigger_tokens.valueAsNumber,
       rules: fields.rules.value,
     });
     status.textContent = "已保存";
@@ -5232,36 +5231,46 @@ async function updateConversationOrganizer(method = "GET") {
   const path = "/app/conversations/" + encodeURIComponent(id) + "/memory-organizer";
   try {
     if (method === "PUT") await organizerRequest(path, method, { instructions: fields.instructions.value });
-    if (method === "POST") await organizerRequest(path, method);
+    if (method === "POST" || method === "DELETE") await organizerRequest(path, method);
     const { instructions, runs, progress } = await organizerRequest(path);
     if(sequence!==organizerRequestSequence||id!==fields.conversation.value)return;
     const active=runs.find(run=>["queued","running"].includes(run.status));
-    fields.run.disabled=Boolean(active)||!progress.pending_turns;
-    fields.run.textContent=active?(active.status==="queued"?"已排队…":"正在整理…"):"立即整理一批";
+    fields.run.disabled = Boolean(active) || progress.manual_active || !progress.pending_turns;
+    fields.pause.disabled = !progress.manual_active;
     list.replaceChildren();
-    progressBar.max = progress.threshold_tokens;
-    progressBar.value = Math.min(progress.pending_tokens, progress.threshold_tokens);
-    const pending = `${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} / ${progress.threshold_tokens} Token`;
-    const manualReminder = !progress.automatic && progress.pending_tokens >= progress.threshold_tokens;
-    const reminder = progress.automatic_attempt_used ? "今日已自动尝试，可手动整理"
-      : manualReminder ? "已达阈值，可手动整理" : "";
-    progressText.textContent = [pending, reminder].filter(Boolean).join(" · ");
+    const completed = progress.manual_total_turns - progress.manual_remaining_turns;
+    progressBar.max = Math.max(1, progress.manual_total_turns);
+    progressBar.value = completed;
+    progressBar.classList.toggle("hidden", !progress.manual_total_turns);
+    const dateRange = progress.next_date === progress.last_date ? progress.next_date
+      : progress.next_date + " 至 " + progress.last_date;
+    const pending = progress.pending_turns
+      ? `待整理 ${progress.pending_days} 天 · ${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} Token`
+      : "没有待整理内容";
+    const series = progress.manual_total_turns ? `本次进度 ${completed} / ${progress.manual_total_turns} 轮` : "";
+    progressText.textContent = [pending, dateRange, series].filter(Boolean).join(" · ");
     if(method==="GET"||method==="PUT")fields.instructions.value=instructions;
     const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
     for (const run of runs) {
       const item = document.createElement("li");
       const time = new Date(run.finished_at || run.started_at || run.queued_at).toLocaleString();
       item.textContent = time + " · " + (labels[run.status] || run.status);
+      if (run.organizer_day) item.textContent += " · 聊天日期 " + run.organizer_day;
       if (run.status === "succeeded") item.textContent += " · " + run.processed_count + " 轮对话，" + run.changed_count + " 条记忆变更";
       if (run.error) item.textContent += " · " + run.error;
       list.append(item);
     }
     const latest=runs[0];
-    status.textContent=active?(active.status==="queued"?"已提交，等待整理":"正在整理，进度自动更新"):
-      method==="PUT"?"已保存":latest?.status==="succeeded"?"最近整理完成 · "+latest.changed_count+" 条记忆变更":
-      latest?.status==="failed"?"最近整理失败 · "+(latest.error||"请手动重试"):
-      runs.length?"当前无运行任务":"暂无整理记录";
-    if(active&&organizerVisible())organizerPollTimer=setTimeout(()=>{
+    const date = active?.organizer_day || progress.next_date;
+    status.textContent = active && date ? "正在整理 " + date
+      + (!progress.manual_active && active.trigger_kind === "manual_series" ? " · 本批完成后暂停" : "")
+      : progress.manual_active ? "等待整理 " + (date || "")
+      : method === "DELETE" ? "已暂停"
+      : method === "PUT" ? "已保存"
+      : latest?.status === "succeeded" ? "最近整理完成 · " + latest.changed_count + " 条记忆变更"
+      : ["failed", "cancelled"].includes(latest?.status) ? "整理已停止 · " + (latest.error || "可手动继续")
+      : runs.length ? "当前无运行任务" : "暂无整理记录";
+    if ((active || progress.manual_active) && organizerVisible())organizerPollTimer=setTimeout(()=>{
       if(organizerVisible()&&sequence===organizerRequestSequence)void updateConversationOrganizer("POLL");
     },1800);
   } catch(error) {
@@ -5276,6 +5285,7 @@ async function updateConversationOrganizer(method = "GET") {
 conversationOrganizerForm?.elements.conversation.addEventListener("change", () => updateConversationOrganizer());
 conversationOrganizerForm?.elements.refresh.addEventListener("click", () => updateConversationOrganizer());
 conversationOrganizerForm?.elements.run.addEventListener("click", () => updateConversationOrganizer("POST"));
+conversationOrganizerForm?.elements.pause.addEventListener("click", () => updateConversationOrganizer("DELETE"));
 conversationOrganizerForm?.addEventListener("submit", event => {
   event.preventDefault();
   updateConversationOrganizer("PUT");

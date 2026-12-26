@@ -1337,9 +1337,15 @@ async def update_conversation_memory_organizer(conversation_id: str, body: Organ
 async def queue_conversation_memory_organizer(conversation_id: str):
     if await asyncio.to_thread(storage.get_conversation, conversation_id) is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    run_id = await asyncio.to_thread(storage.queue_manual_memory_organizer_run, conversation_id)
+    await asyncio.to_thread(storage.set_manual_organizer_series, conversation_id, True)
     memory_organizer.wake()
-    return {"run_id": run_id}
+    return {"started": True}
+
+
+@app.delete("/relay/app/conversations/{conversation_id}/memory-organizer")
+async def pause_conversation_memory_organizer(conversation_id: str):
+    await asyncio.to_thread(storage.set_manual_organizer_series, conversation_id, False)
+    return {"paused": True}
 
 
 def _memory_json_download(snapshot: dict, filename: str) -> Response:

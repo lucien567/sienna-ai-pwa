@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from contextlib import closing, suppress
 import json
 import logging
 import re
 from time import monotonic
 
-from server.model_calls import BackgroundCallBlocked, background_state, call_scope
+from server.model_calls import BackgroundCallBlocked, call_scope
 from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
 from server.memory_tags import organizer_action_json, organizer_emit_instructions, parse_memory_tags
@@ -19,6 +21,7 @@ from server.drives import DriveEngine, active_moods
 
 _LOG = logging.getLogger(__name__)
 _WORKER_POLL_SECONDS = 15
+_EVIDENCE_TOKEN_BUDGET = 8000
 _PREVIOUS_DEFAULT_ORGANIZER_RULES = (
     "保留可长期复用的重要经历、双方明确表达的偏好、变化及真实原话。"
     "保留发生背景和时间，区分亲历、转述、猜测和讨论方案。"
@@ -175,27 +178,38 @@ class MemoryOrganizer:
             for row in (self.continuity.reading_event_source(reply["source_message"]), reply)
         ]
 
-    def _batch(self, conversation_id: str, catchup: bool = False, *, completed_after=None) -> tuple[list[dict], list[list[dict]]]:
+    def _batch(self, conversation_id: str, catchup: bool = False, *, completed_after=None,
+               organizer_day=None, through_id=None) -> tuple[list[dict], list[list[dict]]]:
         replies, evidence, total = [], [], 0
-        with closing(self.storage.unorganized_memory_interactions(conversation_id, catchup, completed_after=completed_after)) as pending:
+        with closing(self.storage.unorganized_memory_interactions(
+            conversation_id, catchup, completed_after=completed_after, organizer_day=organizer_day, through_id=through_id,
+        )) as pending:
             for reply in pending:
+                if not catchup and replies and reply["organizer_day"] != replies[0]["organizer_day"]:
+                    break
                 exchange = self._evidence(reply)
                 tokens = sum(estimate_text_tokens(item["text"]) for item in exchange)
-                if replies and (total + tokens > 8000 or len(replies) >= 24):
+                if replies and (total + tokens > _EVIDENCE_TOKEN_BUDGET or (catchup and len(replies) >= 24)):
                     break
+                if not catchup and tokens > _EVIDENCE_TOKEN_BUDGET:
+                    raise OrganizerPlanError("单轮原文超过整理安全容量")
                 replies.append(reply)
                 evidence.append(exchange)
                 total += tokens
         if replies and not catchup:
-            if self.continuity.reading and total < 8000:
+            if self.continuity.reading and total < _EVIDENCE_TOKEN_BUDGET:
                 self.continuity.reading.link_existing_sienna_note_sources()
+            day = replies[0]["organizer_day"]
             included = {item["id"] for exchange in evidence for item in exchange}
             for row in self.storage.pending_reading_note_evidence():
                 if row["id"] in included:
                     continue
+                note_day = datetime.fromisoformat(row["created_at"]).astimezone(ZoneInfo("Asia/Shanghai")).date()
+                if note_day.isoformat() != day:
+                    continue
                 text = self.continuity.original_message_text(row)
                 size = estimate_text_tokens(text)
-                if total + size > 8000:
+                if total + size > _EVIDENCE_TOKEN_BUDGET:
                     break
                 evidence.append([{"id": row["id"], "speaker": "Sienna", "occurred_at": row["created_at"],
                                   "space": "reading", "text": text, "source_type": "reading_note"}])
@@ -203,26 +217,23 @@ class MemoryOrganizer:
         return replies, evidence
 
     def progress(self, conversation_id: str) -> dict:
-        settings = organizer_settings(self.storage)
-        turns, tokens = 0, 0
+        manual = self.storage.manual_organizer_state(conversation_id)
+        turns, tokens, remaining = 0, 0, 0
+        days = {}
         with closing(self.storage.unorganized_memory_interactions(conversation_id)) as pending:
             for reply in pending:
                 turns += 1
                 tokens += sum(estimate_text_tokens(item["text"]) for item in self._evidence(reply))
+                day = reply["organizer_day"]
+                days[day] = days.get(day, 0) + 1
+                if reply["id"] <= manual.get("through_id", 0):
+                    remaining += 1
         return {
-            "pending_turns": turns, "pending_tokens": tokens,
-            "threshold_tokens": settings["trigger_tokens"], "automatic": settings["enabled"],
-            "automatic_attempt_used": settings["enabled"] and self.storage.memory_organizer_automatic_attempt_used(),
+            "pending_turns": turns, "pending_tokens": tokens, "pending_days": len(days),
+            "next_date": next(iter(days), None), "last_date": next(reversed(days), None),
+            "manual_active": bool(manual.get("active") and remaining),
+            "manual_total_turns": manual.get("total_turns", 0), "manual_remaining_turns": remaining,
         }
-
-    def _tokens_ready(self, conversation_id: str, threshold: int, *, completed_after=None) -> bool:
-        total = 0
-        with closing(self.storage.unorganized_memory_interactions(conversation_id, completed_after=completed_after)) as pending:
-            for reply in pending:
-                total += sum(estimate_text_tokens(item["text"]) for item in self._evidence(reply))
-                if total >= threshold:
-                    return True
-        return False
 
     def _related(self, conversation_id: str, exchanges: list[list[dict]], *, include_archived=False) -> list[dict]:
         rows = self.storage.recall_memory_rows(conversation_id, "global", "", include_archived=include_archived)
@@ -359,7 +370,7 @@ class MemoryOrganizer:
         conversation_id = run["conversation_id"]
         catchup = run["trigger_kind"] == "catchup_manual"
         replies, evidence = await asyncio.to_thread(
-            self._batch, conversation_id, catchup, completed_after=run.get("completed_after"),
+            self._batch, conversation_id, catchup, organizer_day=run.get("organizer_day"), through_id=run.get("through_id"),
         )
         if not replies:
             await self._finish(run, [], [])
@@ -387,7 +398,7 @@ class MemoryOrganizer:
             policy = _SESSION_POLICY
         prompt = "\n\n".join((policy, instructions, json.dumps(inputs, ensure_ascii=False)))
         try:
-            automatic = run["trigger_kind"] == "tokens"
+            automatic = run["trigger_kind"] in {"daily", "daily_backlog"}
             async with asyncio.timeout(90) as timer:
                 with call_scope("memory_auto" if automatic else "memory_manual", conversation_id,
                                 related_id=run["id"], automatic=automatic, deadline=timer.when(),
@@ -445,19 +456,24 @@ class MemoryOrganizer:
         run = None
         if chosen is not None:
             run = await asyncio.to_thread(self.storage.claim_memory_organizer_run, chosen)
-        elif settings["enabled"] and not await asyncio.to_thread(self.storage.memory_organizer_automatic_attempt_used):
-            state = await asyncio.to_thread(background_state, self.storage)
+        elif settings["enabled"]:
             for candidate in await asyncio.to_thread(self.storage.pending_memory_organizer_conversations):
                 conversation_id = candidate["conversation_id"]
                 if self.busy(conversation_id):
                     continue
-                if not await asyncio.to_thread(self._tokens_ready, conversation_id, settings["trigger_tokens"],
-                                               completed_after=state["resumed_at"]):
-                    continue
                 if self.route_paused and await asyncio.to_thread(self.route_paused, conversation_id, settings):
                     continue
-                run = await asyncio.to_thread(self.storage.start_automatic_memory_organizer_run, conversation_id)
-                break
+                run = await asyncio.to_thread(
+                    self.storage.start_automatic_memory_organizer_run, conversation_id, candidate["organizer_day"],
+                )
+                if run is not None:
+                    break
+        if run is None:
+            for conversation_id in await asyncio.to_thread(self.storage.manual_organizer_conversations):
+                if not self.busy(conversation_id):
+                    run = await asyncio.to_thread(self.storage.claim_manual_organizer_series, conversation_id)
+                    if run is not None:
+                        break
         if run is None:
             return False
         try:
