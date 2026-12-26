@@ -36,6 +36,11 @@ globalThis.fetch=async (url,options={}) => {
     const body=JSON.parse(options.body);
     if(body.store!==false || body.stream!==true || !Array.isArray(body.input))throw new Error('invalid wire body');
     if(body.tools?.some(tool=>tool.type!=='namespace'))throw new Error('non-namespace tool');
+    if(process.env.SIWC_FIXTURE==='stream-timeout')return new Response(new ReadableStream({start(controller){
+      const timer=setTimeout(()=>controller.close(),1000);
+      const abort=()=>{clearTimeout(timer);controller.error(new DOMException('synthetic stream aborted','AbortError'));};
+      if(options.signal.aborted)abort();else options.signal.addEventListener('abort',abort,{once:true});
+    }}),{headers:{'content-type':'text/event-stream'}});
     const response={id:'synthetic-response',model:body.model,status:'completed',
       output:[{type:'message',id:'synthetic-message',role:'assistant',content:[{type:'output_text',text:'Fixture reply.',annotations:[]}]}],
       usage:{input_tokens:14,output_tokens:8,total_tokens:22,input_tokens_details:{cached_tokens:4,cache_write_tokens:2},output_tokens_details:{reasoning_tokens:0}}};

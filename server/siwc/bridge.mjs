@@ -91,15 +91,21 @@ async function run() {
     if(body.reasoning_effort && !model.supported_reasoning_efforts.includes(body.reasoning_effort))throw Object.assign(new Error(),{code:'unsupported_reasoning_effort'});
     const client=new OpenAI({apiKey:c.credentials.accessToken,baseURL:'https://api.openai.com/v1',organization:null,project:null,
       maxRetries:0,logLevel:'off',fetchOptions:{redirect:'error'},defaultHeaders:{authorization:`Bearer ${c.credentials.accessToken}`,'openai-organization':null,'openai-project':null}});
-    const stream=await client.responses.create(responseBody(body),{signal:AbortSignal.timeout(Number.isSafeInteger(body._timeout_ms) && body._timeout_ms > 0 ? body._timeout_ms : 180000)});
+    const signal=AbortSignal.timeout(Number.isSafeInteger(body._timeout_ms) && body._timeout_ms > 0 ? body._timeout_ms : OpenAI.DEFAULT_TIMEOUT);
     let completed;
-    for await(const event of stream) {
-      if(event.type==='response.output_text.delta')send({delta:event.delta});
-      if(event.response?.usage)send({usage:event.response.usage,model:event.response.model});
-      if(event.type==='response.completed')completed=event.response;
-      if(['response.failed','response.incomplete','error'].includes(event.type))throw Object.assign(new Error(),{code:event.response?.error?.code || event.code || event.type});
+    try {
+      const stream=await client.responses.create(responseBody(body),{signal});
+      for await(const event of stream) {
+        if(event.type==='response.output_text.delta')send({delta:event.delta});
+        if(event.response?.usage)send({usage:event.response.usage,model:event.response.model});
+        if(event.type==='response.completed')completed=event.response;
+        if(['response.failed','response.incomplete','error'].includes(event.type))throw Object.assign(new Error(),{code:event.response?.error?.code || event.code || event.type});
+      }
+    } catch(e) {
+      if(signal.aborted && !completed)throw Object.assign(new Error(),{code:'inference_timeout'});
+      throw e;
     }
-    if(!completed)throw Object.assign(new Error(),{code:'stream_interrupted'});
+    if(!completed)throw Object.assign(new Error(),{code:signal.aborted ? 'inference_timeout' : 'stream_interrupted'});
     send({result:chatResponse(completed)});
   } catch(e) {
     if(invalidCodes.has(e.code) || e.status===401) {

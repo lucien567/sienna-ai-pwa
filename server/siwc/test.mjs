@@ -56,6 +56,13 @@ test('SDK connection errors preserve the underlying transport code without retry
   assert.equal(result.events.at(-1).error.code,'UND_ERR_CONNECT_TIMEOUT');
   assert.equal(result.events.at(-1).error.type,'Error');
 });
+test('a local stream deadline remains a timeout when the SDK swallows abort',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const result=await run(dir,'infer',{model:'fixture-model',messages:[{role:'user',content:'Hello'}],_timeout_ms:50},'stream-timeout');
+  assert.equal(result.code,1);
+  assert.equal(result.events.at(-1).error.code,'inference_timeout');
+  assert.ok(!result.events.some(e=>e.result));
+});
 test('refresh rotates and verifies credentials, invalid refresh requires reauthorization',async()=>{
   const dir=await fixture({expired:true});
   assert.equal((await run(dir,'models')).code,0);

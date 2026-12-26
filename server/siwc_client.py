@@ -28,6 +28,10 @@ class SIWCError(UpstreamModelError):
             "chatpass_v2_scope_not_authorized",
         }
         self.args = (f"ChatGPT 订阅授权：{code}。请在渠道设置检查授权及用量。",)
+        if code == "inference_timeout":
+            self.args = ("ChatGPT 订阅推理超时，尚未收到完整回复；授权状态未因此失效。",)
+        elif code == "stream_interrupted":
+            self.args = ("ChatGPT 订阅回复流提前结束，未收到完成事件；授权状态未因此失效。",)
 
 
 class SIWCClient:

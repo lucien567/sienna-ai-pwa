@@ -71,6 +71,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["text"], "Hello back")
                 self.assertEqual(result["usage"]["cached_input_tokens"], 4)
                 self.assertEqual(result["usage"]["cache_creation_input_tokens"], 2)
+                self.assertEqual(calls[-1]["_timeout_ms"], 120000 if summary else 600000)
         with self.storage._database() as db:
             rows = db.execute("SELECT provider_id,status,input_tokens,cached_input_tokens,cache_creation_input_tokens,transport_retries FROM model_call_attempts").fetchall()
         self.assertEqual([tuple(row) for row in rows], [("siwc", "succeeded", 14, 4, 2, 0)] * 2)
@@ -163,6 +164,12 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(SIWCError) as raised:
                 client.run("infer", {"messages": [{"role": "user", "content": "x" * 1024 * 1024}]})
         self.assertEqual(raised.exception.code, "ELOCKED")
+
+    def test_incomplete_inference_does_not_report_invalid_authorization(self):
+        for code in ("inference_timeout", "stream_interrupted"):
+            error = SIWCError(code)
+            self.assertFalse(error.hard_pause)
+            self.assertNotIn("请在渠道设置", str(error))
 
     async def test_explicit_login_replaces_pending_browser_session(self):
         client = self.executor.siwc

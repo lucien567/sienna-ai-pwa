@@ -1770,7 +1770,10 @@ class LocalExecutor:
         if anthropic:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         if provider == "siwc":
-            transport_timeout_ms = _text_transport_timeout() * 1000
+            # Chat reasoning may exceed the generic two-minute API budget.
+            # Match the SIWC SDK's ten-minute default; background budgets stay intact.
+            scope = current_call.get()
+            transport_timeout_ms = (600 if scope is None or scope.source == "chat" else _text_transport_timeout()) * 1000
             if config.get("reasoning_effort"):
                 body["reasoning_effort"] = config["reasoning_effort"]
             def siwc_turn(request_body, delta=None):
