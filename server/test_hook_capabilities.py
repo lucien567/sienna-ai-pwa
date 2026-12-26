@@ -318,6 +318,33 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
             await self.executor.execute(chat_job)
         self.assertNotIn({"type": "deepseek_web_search"}, self.requests[-1]["tools"])
 
+    async def test_public_web_tools_are_available_to_hook_through_same_registry(self):
+        self.service.save_settings({"request_limit": 2})
+        search = {"query": "旧港口", "engine": "bing", "source": "https://www.bing.com/search",
+                  "results": [{"title": "灯塔资料", "url": "https://example.com/light", "snippet": "外部摘要"}]}
+        page = {"source": "https://example.com/light", "title": "灯塔资料", "text": "外部正文", "truncated": False}
+        self.responses = [
+            self.tools(self.extension("web.search", query="旧港口"),
+                       self.extension("web.fetch", url="https://example.com/light")),
+            self.final({"decision": "none"}),
+        ]
+        self.queue()
+        with patch("server.capabilities.search_web", return_value=search), \
+             patch("server.capabilities.fetch_page", return_value=page):
+            await self.service.tick()
+        self.assertEqual(len(self.requests), 2)
+        first = self.requests[0]
+        names = [tool["function"]["name"] for tool in first["tools"]]
+        self.assertIn("home_execute_capability", names)
+        self.assertIn("web_search", json.dumps(first, ensure_ascii=False))
+        self.assertIn("web_fetch", json.dumps(first, ensure_ascii=False))
+        self.assertIn("灯塔资料", json.dumps(self.requests[1], ensure_ascii=False))
+        calls = self.service.list()["decisions"][0]["capability_calls"]
+        self.assertEqual([call["operation"] for call in calls], ["web.search", "web.fetch"])
+        self.assertTrue(all(call["status"] == "succeeded" for call in calls))
+        self.assertFalse(calls[0]["result"]["result"]["results"][0]["url"].startswith("http://127."))
+        self.publish.assert_not_called()
+
     async def test_generation_binds_real_autonomous_message_and_publishes_once(self):
         self.visual.configure(profile=Profile(label="mock", url="https://mock.test/images/generations", model="mock", key="fake"))
         def final(body):

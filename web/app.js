@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "3038179656129702144";
-import { createSummaryUi } from "./summary-ui.js?v=3038179656129702144";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3038179656129702144";
-import { renderMarkdown } from "./markdown.js?v=3038179656129702144";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=3038179656129702144";
-import { createReadingRoom } from "./reading.js?v=3038179656129702144";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3038179656129702144";
-import { createVoiceSettings } from "./voice-settings.js?v=3038179656129702144";
-import { installSelectSheet } from "./select-sheet.js?v=3038179656129702144";
+const FRONTEND_BUILD = "18445406998253334315";
+import { createSummaryUi } from "./summary-ui.js?v=18445406998253334315";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=18445406998253334315";
+import { renderMarkdown } from "./markdown.js?v=18445406998253334315";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=18445406998253334315";
+import { createReadingRoom } from "./reading.js?v=18445406998253334315";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=18445406998253334315";
+import { createVoiceSettings } from "./voice-settings.js?v=18445406998253334315";
+import { installSelectSheet } from "./select-sheet.js?v=18445406998253334315";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=3038179656129702144";
+import { createMindUI } from "./mind-ui.js?v=18445406998253334315";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5863,6 +5863,10 @@ function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
   body.append(capabilityChannels(item.channels, item.channel_states));
+  if (item.native_channel_states) {
+    body.append(capabilityElement("small", "", "服务商原生搜索"));
+    body.append(capabilityChannels(Object.keys(item.native_channel_states), item.native_channel_states));
+  }
   if (item.id === "visual_works") {
     capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
     capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");

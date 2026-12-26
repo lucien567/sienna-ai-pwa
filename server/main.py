@@ -2285,7 +2285,8 @@ async def get_capability_center():
     states = {
         "image_generation": tool_state if visual_service.profiles()["active"] else "unavailable",
         "image_read": tool_state,
-        "core_memory": tool_state, "memory_lookup": tool_state, "skill_reference": tool_state,
+        "core_memory": tool_state, "memory_lookup": tool_state, "history_lookup": tool_state,
+        "skill_reference": tool_state,
         "chat_format": "conditional", "memory_tags": "conditional", "thoughts": "conditional",
         "drives": "conditional", "inside": "conditional", "reading_actions": "conditional",
         "actions": "conditional" if actions["enabled"] else "disabled",
@@ -2312,9 +2313,14 @@ async def get_capability_center():
     for name in ("openai_compatible", "anthropic_compatible"):
         if local_executor.has_native_web_search(name):
             web_search_channels[name] = "conditional"
-    states["web_search"] = ("available" if "available" in web_search_channels.values()
-                            else "conditional" if "conditional" in web_search_channels.values() else "unavailable")
-    return {**center_catalog(space_continuity, states, web_search_channels=web_search_channels), "channels": channels}
+    states["web_search"] = tool_state
+    states["web_fetch"] = tool_state
+    tool_channels = {
+        name: "unavailable" if channels[name] == "unavailable" else "conditional"
+        for name in TOOL_CHANNELS
+    }
+    return {**center_catalog(space_continuity, states, web_search_channels=web_search_channels,
+                             web_tool_channels=tool_channels), "channels": channels}
 
 
 @app.get("/relay/app/capabilities/skills/{skill_id}")

@@ -16,6 +16,7 @@ from server.memory_tags import MEMORY_WRITING_RULES
 from server.native_memory_tools import tool_catalog
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
+from server.web_tools import WebToolError, extract_page, fetch_page, parse_search_html
 
 
 class CapabilityTests(unittest.IsolatedAsyncioTestCase):
@@ -35,9 +36,10 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reading_mcp", compact_directory())
         catalog = center_catalog(self.continuity, {"voice": "disabled"})
         self.assertEqual(next(c for c in catalog["capabilities"] if c["id"] == "voice")["status"], "disabled")
-        self.assertEqual({item["id"] for item in catalog["skills"]}, set(BY_ID) - {"web_search"})
-        self.assertNotIn("web_search", compact_directory())
-        self.assertNotIn("skill", next(item for item in catalog["capabilities"] if item["id"] == "web_search"))
+        self.assertEqual({item["id"] for item in catalog["skills"]}, set(BY_ID))
+        self.assertIn("web_search", compact_directory())
+        self.assertIn("web_fetch", compact_directory())
+        self.assertEqual(next(item for item in catalog["capabilities"] if item["id"] == "web_search")["skill"], "web_search")
         self.assertEqual(len([item for item in catalog["tools"] if item["scope"] == "reading_mcp"]), 7)
         self.assertEqual(len([item for item in catalog["tools"] if item["scope"] == "workroom"]), 2)
 
@@ -73,6 +75,79 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             save_skill_note(self.storage, "workroom", "not permitted")
         # Reopen the database and verify the editable part is persisted separately.
         self.assertEqual(read_skill(ChatStorage(self.storage.path), "memory_lookup")["user_note"], "仅按需查看测试记录")
+
+    async def test_public_web_tools_share_schema_and_return_real_bounded_results(self):
+        skill = json.loads(await call_chat_tool(self.continuity, READ_SKILL, {"skill": "web_search"}))
+        self.assertEqual(skill["result"]["operations"][0]["id"], "web.search")
+        with patch("server.capabilities.search_web", return_value={
+            "query": "旧港口", "engine": "bing", "source": "https://www.bing.com/search",
+            "results": [{"title": "灯塔", "url": "https://example.com/light", "snippet": "旧港口资料"}],
+        }) as search:
+            result = json.loads(await call_chat_tool(self.continuity, EXECUTE, {
+                "capability": "web.search", "arguments": {"query": "旧港口", "max_results": 3},
+            }))
+            self.assertEqual(result["status"], "succeeded")
+            self.assertEqual(result["result"]["results"][0]["url"], "https://example.com/light")
+            search.assert_called_once_with("旧港口", 3)
+        with patch("server.capabilities.fetch_page", return_value={
+            "source": "https://example.com/a", "title": "示例", "text": "正文", "truncated": False,
+        }) as fetch:
+            result = json.loads(await call_chat_tool(self.continuity, EXECUTE, {
+                "capability": "web_fetch", "arguments": {"url": "https://example.com/a", "max_chars": 600},
+            }))
+            self.assertEqual(result["result"]["title"], "示例")
+            fetch.assert_called_once_with("https://example.com/a", 600)
+        with patch("server.capabilities.fetch_page", side_effect=WebToolError("不允许访问本地或内网地址")):
+            with self.assertRaises(CapabilityError) as caught:
+                await call_chat_tool(self.continuity, EXECUTE, {
+                    "capability": "web.fetch", "arguments": {"url": "http://127.0.0.1/"},
+                })
+            self.assertEqual(str(caught.exception), "不允许访问本地或内网地址")
+            self.assertEqual(caught.exception.status, "failed")
+        with self.assertRaises(CapabilityError):
+            await call_chat_tool(self.continuity, EXECUTE, {
+                "capability": "web.fetch", "arguments": {"url": "https://example.com", "max_chars": 999999},
+            })
+
+    def test_web_parsers_extract_search_and_page_with_limits(self):
+        search = parse_search_html('''
+          <li class="b_algo"><h2><a href="https://example.com/one">标题 <strong>一</strong></a></h2>
+            <div class="b_caption"><p class="b_lineclamp">摘要一<a href="https://example.com/one">阅读更多</a></p></div></li>
+          <li class="b_algo"><h2><a href="https://example.com/two">标题二</a></h2>
+            <div class="b_caption"><p>摘要二</p></div></li>
+        ''', max_results=1)
+        self.assertEqual(search[0]["title"], "标题 一")
+        self.assertEqual(search[0]["url"], "https://example.com/one")
+        self.assertIn("摘要一", search[0]["snippet"])
+        page = extract_page(
+            '<html><head><title> 示例 页面 </title><script>ignore()</script></head>'
+            '<body><nav>导航</nav><main><h1>标题</h1><p>第一段</p><p>第二段 ' + "长" * 900 + '</p></main></body></html>',
+            "text/html", "https://example.com/page", max_chars=700,
+        )
+        self.assertEqual(page["title"], "示例 页面")
+        self.assertIn("第一段", page["text"])
+        self.assertNotIn("ignore", page["text"])
+        self.assertNotIn("导航", page["text"])
+        self.assertTrue(page["truncated"])
+        self.assertLessEqual(len(page["text"]), 700)
+        for url in ("http://127.0.0.1:18788/", "http://localhost/", "http://10.0.0.1/", "http://169.254.169.254/",
+                    "file:///etc/passwd", "https://user:pass@example.com/"):
+            with self.assertRaises(WebToolError):
+                fetch_page(url)
+        with patch("server.web_tools._resolve_public", return_value=[("2606:4700::1111", 443, 2, 1)]), \
+             patch("server.web_tools.socket.create_connection") as connect, \
+             patch("server.web_tools.http.client.HTTPSConnection") as https, \
+             patch("server.web_tools.ssl.create_default_context") as tls:
+            response = https.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.side_effect = lambda name: "text/html" if name == "Content-Type" else None
+            response.headers.get_content_charset.return_value = "utf-8"
+            response.read.side_effect = [b"<title>T</title><p>body</p>", b""]
+            result = fetch_page("https://example.com/")
+            self.assertEqual(result["title"], "T")
+            https.return_value.connect()
+            self.assertEqual(connect.call_args.args[0], ("2606:4700::1111", 443))
+            tls.assert_called_once_with()
 
     async def test_api_requests_keep_tools_prefix_and_results_in_the_current_loop(self):
         self.continuity.create_memory("灯塔")
@@ -167,10 +242,20 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(center.status_code, 200)
             self.assertEqual(center.json()["channels"]["claude_code_cli"], "unavailable")
             search = next(c for c in center.json()["capabilities"] if c["id"] == "web_search")
-            self.assertEqual(search["channel_states"]["codex"], "available")
-            self.assertEqual(search["channel_states"]["openai_compatible"], "conditional")
-            self.assertEqual(search["channel_states"]["claude_code_cli"], "unavailable")
-            self.assertEqual((await asgi_request(main.app, "GET", root + "/skills/web_search", headers)).status_code, 404)
+            self.assertEqual(search["status"], "conditional")
+            self.assertEqual(search["channel_states"], {
+                "codex": "conditional", "openai_compatible": "conditional", "anthropic_compatible": "unavailable",
+            })
+            self.assertEqual(search["native_channel_states"]["codex"], "available")
+            self.assertEqual(search["native_channel_states"]["openai_compatible"], "conditional")
+            self.assertEqual(search["native_channel_states"]["claude_code_cli"], "unavailable")
+            fetch = next(c for c in center.json()["capabilities"] if c["id"] == "web_fetch")
+            self.assertEqual(fetch["channels"], ["codex", "openai_compatible", "anthropic_compatible"])
+            self.assertEqual(fetch["channel_states"]["openai_compatible"], "conditional")
+            self.assertEqual(fetch["channel_states"]["anthropic_compatible"], "unavailable")
+            self.assertNotIn("claude_code_cli", fetch["channel_states"])
+            self.assertEqual((await asgi_request(main.app, "GET", root + "/skills/web_search", headers)).status_code, 200)
+            self.assertEqual((await asgi_request(main.app, "GET", root + "/skills/web_fetch", headers)).status_code, 200)
             self.assertEqual(next(c for c in center.json()["capabilities"] if c["id"] == "dreams")["status"], "disabled")
             path = root + "/skills/memory_lookup"
             self.assertEqual((await asgi_request(main.app, "PUT", path, body=b'{"note":"test"}')).status_code, 401)

@@ -89,6 +89,10 @@ function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
   body.append(capabilityChannels(item.channels, item.channel_states));
+  if (item.native_channel_states) {
+    body.append(capabilityElement("small", "", "服务商原生搜索"));
+    body.append(capabilityChannels(Object.keys(item.native_channel_states), item.native_channel_states));
+  }
   if (item.id === "visual_works") {
     capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
     capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");
