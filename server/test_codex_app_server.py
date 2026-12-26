@@ -492,5 +492,24 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.kind, "total")
 
 
+    async def test_native_web_search_items_are_captured_as_sources(self):
+        messages = _happy_messages()
+        messages.insert(3, {
+            "method": "item/completed",
+            "params": {"item": {"type": "webSearch", "id": "ws_1", "query": "旧港口", "action": {"type": "search"},
+                                "results": [{"type": "url", "url": "https://example.com/a", "title": "灯塔",
+                                             "published_at": "2026-03-04"}]}},
+        })
+        process = _FakeProcess(messages)
+        async def spawn(*_args, **_kwargs):
+            return process
+        events = [event async for event in stream_codex_app_server(
+            ["codex", "app-server", "--stdio"], env={}, cwd="workspace", model="",
+            prompt="查旧港口", image_paths=[], reasoning_summary="auto", spawn=spawn,
+        )]
+        completed = next(event for event in events if event.kind == "completed")
+        self.assertEqual(completed.sources[0]["url"], "https://example.com/a")
+        self.assertEqual(completed.sources[0]["published_at"], "2026-03-04")
+
 if __name__ == "__main__":
     unittest.main()

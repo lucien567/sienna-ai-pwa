@@ -34,6 +34,8 @@ from server.model_calls import (
 )
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
 from server.reading import split_turn_context
+from server.reply_headers import daily_chat
+from server.chat_sources import merge_sources, sources_from_native_payload
 
 from server.model_input import (
     ModelInput,
@@ -73,6 +75,17 @@ class RouteSnapshot:
 
 
 _PROVIDER_USER_AGENT = "Sienna-Home/1.0"
+_DEEPSEEK_WEB_SEARCH = "deepseek_web_search"
+
+
+def _supports_native_web_search(provider, config):
+    if _protocol(provider, config) != "openai_compatible" or config.get("model") != "deepseek-flash":
+        return False
+    try:
+        destination = urlsplit(config["base_url"])
+    except ValueError:
+        return False
+    return destination.scheme == "https" and destination.netloc.lower() in ("api.deepseek.com", "api.deepseek.com:443")
 
 
 def _http_error(error: HTTPError, label: str) -> ProviderError:
@@ -802,6 +815,12 @@ class LocalExecutor:
     async def available_providers(self) -> set[str]:
         return {provider for provider in _PROVIDERS if self._config(provider) is not None}
 
+    def has_native_web_search(self, provider):
+        profiles = self.saved.get(provider, {}).get("profiles", [])
+        return any(config and _supports_native_web_search(provider, config) for config in (
+            self._config(provider), *(self._config(provider, profile["id"]) for profile in profiles),
+        ))
+
     def ensure_vision(self, provider: str, profile_id: str = "") -> None:
         if provider in {"codex", "claude_code_cli"}:
             return
@@ -855,6 +874,8 @@ class LocalExecutor:
                 config.setdefault("stream_enabled", self.chat.get("claude_stream_enabled") is True)
                 result = await self._execute_api(job, config, _protocol(provider, config))
             resolved_model = str(result.pop("resolved_model", "") or model)
+            if result.get("_sources"):
+                result["_sources"] = merge_sources(result["_sources"])
             provider = _protocol(provider, config)
             route = RouteSnapshot(
                 provider,
@@ -1254,11 +1275,15 @@ class LocalExecutor:
         tool_json: dict[int, str] = {}
         calls: dict[int, dict[str, object]] = {}
         text_chunks: list[str] = []
+        native_search = any(tool.get("type") == _DEEPSEEK_WEB_SEARCH for tool in body.get("tools", []))
+        reasoning_chunks: list[str] = []
+        server_tool_calls = None
+        annotations = None
         with urlopen(request, timeout=120) as response:
             data_lines: list[str] = []
 
             def consume() -> None:
-                nonlocal finished
+                nonlocal finished, server_tool_calls, annotations
                 if not data_lines:
                     return
                 raw = "\n".join(data_lines)
@@ -1321,6 +1346,16 @@ class LocalExecutor:
                     return
                 delta = first.get("delta")
                 if isinstance(delta, dict):
+                    if native_search:
+                        if isinstance(delta.get("reasoning_content"), str):
+                            reasoning_chunks.append(delta["reasoning_content"])
+                        progress = first.get("server_tool_event")
+                        if isinstance(progress, dict) and progress.get("type") == "step_reasoning_done":
+                            reasoning_chunks.clear()
+                        if isinstance(delta.get("server_tool_calls"), list):
+                            server_tool_calls = delta["server_tool_calls"]
+                        if isinstance(delta.get("annotations"), list):
+                            annotations = delta["annotations"]
                     text = delta.get("content")
                     if isinstance(text, str) and text:
                         text_chunks.append(text)
@@ -1364,6 +1399,9 @@ class LocalExecutor:
             "choices": [{"message": {
                 "content": "".join(text_chunks) or None,
                 "tool_calls": [calls[i] for i in sorted(calls)] if calls else [],
+                **({"reasoning_content": "".join(reasoning_chunks)} if reasoning_chunks else {}),
+                **({"server_tool_calls": server_tool_calls} if server_tool_calls is not None else {}),
+                **({"annotations": annotations} if annotations is not None else {}),
             }}],
             "usage": usage,
         }
@@ -1381,14 +1419,14 @@ class LocalExecutor:
         on_delta=None, *, allow_local_memory: bool = True, current_message_id: int | None = None,
         observe_request=None, observe_phase=None,
         has_cache_breakpoints: bool = False,
-        vision_remaining: int = 0, hook_context=None, continuity=None,
+        vision_remaining: int = 0, hook_context=None, continuity=None, native_web_search: bool = False,
     ) -> dict[str, object] | None:
         """Offer the stable Home tool catalog through the existing function-call loop."""
         continuity = continuity or self.space_continuity
         local_catalog = chat_tools(continuity) if continuity is not None and allow_local_memory else []
         local_tools = {entry["name"] for entry in local_catalog}
         catalog = local_catalog
-        if not catalog:
+        if not catalog and not native_web_search:
             _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
             return None
         tools = []
@@ -1404,19 +1442,22 @@ class LocalExecutor:
                 tools.append({"type": "function", "function": {
                     "name": name, "description": description, "parameters": schema,
                 }})
+        if native_web_search:
+            tools.append({"type": _DEEPSEEK_WEB_SEARCH})
         if not tools:
             _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
             return None
         request_body = {**body, "tools": tools, "messages": list(body["messages"])}
         note = "\n" + tool_instructions()
-        if anthropic:
+        if local_tools and anthropic:
             request_body["system"] = str(body.get("system") or "") + note
-        else:
+        elif local_tools:
             system_message = dict(request_body["messages"][0])
             system_message["content"] += note
             request_body["messages"][0] = system_message
 
         prefix: list[str] = []
+        native_sources: list[dict[str, str]] = []
         for step in range(5):
             final_step = step == 4
             if hook_context:
@@ -1456,6 +1497,8 @@ class LocalExecutor:
             choices = response.get("choices") if not anthropic else None
             first = choices[0] if isinstance(choices, list) and choices else {}
             message = first.get("message") if isinstance(first, dict) else None
+            if native_web_search:
+                native_sources = merge_sources(native_sources, sources_from_native_payload(response))
             calls = (
                 [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
                 if anthropic and isinstance(content, list) else
@@ -1479,6 +1522,11 @@ class LocalExecutor:
                         message["content"] = "\n\n".join(
                             [*prefix, str(message.get("content") or "")],
                         ).strip()
+                if native_sources:
+                    response["_sources"] = native_sources
+                    scope = current_call.get()
+                    if scope is not None and scope.observe_sources is not None:
+                        scope.observe_sources(native_sources)
                 return response
             if final_step:
                 if hook_context and remaining == 1:
@@ -1554,6 +1602,8 @@ class LocalExecutor:
                 request_body["messages"].append({
                     "role": "assistant", "content": message.get("content"),
                     "tool_calls": calls,
+                    **({key: message[key] for key in ("server_tool_calls", "reasoning_content") if key in message}
+                       if native_web_search else {}),
                 })
                 visual_results = []
                 for index, call in enumerate(calls):
@@ -1693,7 +1743,8 @@ class LocalExecutor:
             _job_callback(job, "_projection_observer", {
                 "context_fingerprints": fingerprints,
                 "request_system_chars": len(system_text),
-                "request_tool_names": [tool["name"] if anthropic else tool["function"]["name"] for tool in tools],
+                "request_tool_names": [tool["name"] if anthropic else
+                                       (tool.get("function") or {}).get("name", tool["type"]) for tool in tools],
                 "request_attempt": len(usage_calls),
             })
 
@@ -1760,6 +1811,14 @@ class LocalExecutor:
             def on_delta(delta: str) -> None:
                 loop.call_soon_threadsafe(callback, delta)
         try:
+            hook_context = job.get("_hook_context")
+            scope = current_call.get()
+            native_web_search = _supports_native_web_search(provider, config) and (
+                not hook_context.appointment if hook_context else
+                scope is not None and scope.source == "chat" and not scope.automatic
+                and daily_chat(scope.conversation_id) and job.get("_allow_local_memory") is True
+                and job.get("_summary_only") is not True
+            )
             native_result = None if job.get("_summary_only") is True and not job.get("_hook_context") else await self._api_native_roundtrips(
                 endpoint, headers, body, anthropic, on_delta=on_delta,
                 allow_local_memory=job.get("_allow_local_memory", True),
@@ -1767,6 +1826,7 @@ class LocalExecutor:
                 observe_request=observe_request, observe_phase=job.get("_provider_diagnostic_observer"),
                 has_cache_breakpoints=has_cache_breakpoints,
                 hook_context=job.get("_hook_context"), continuity=job.get("_hook_continuity"),
+                native_web_search=native_web_search,
                 vision_remaining=max(0, 16 - len(_images(job.get("attachments")))) if config.get("vision_enabled") else 0,
             )
         except HTTPError as error:
@@ -1775,6 +1835,8 @@ class LocalExecutor:
             raise _connection_error(error) from error
         if native_result is not None:
             result = native_result
+            if result.get("_sources"):
+                result["_sources"] = merge_sources(result["_sources"])
         elif streaming:
             try:
                 stream_body = {**body, "stream": True}
@@ -1831,10 +1893,16 @@ class LocalExecutor:
             raise ProviderError(f"{provider} returned no text reply")
         thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
         report_completed_request()
+        response_sources = merge_sources(sources_from_native_payload(result)) if isinstance(result, dict) else []
+        if response_sources:
+            scope = current_call.get()
+            if scope is not None and scope.observe_sources is not None:
+                scope.observe_sources(response_sources)
         return {
             "text": reply.strip(),
             "thread_id": thread_id,
             "usage": accumulate_usage(usage_calls),
+            **({"_sources": response_sources} if response_sources else {}),
         }
 
     async def _execute_cli(self, job: dict[str, object], config: dict[str, str]) -> dict[str, object]:

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "4187709747703877625";
-import { createSummaryUi } from "./summary-ui.js?v=4187709747703877625";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4187709747703877625";
-import { renderMarkdown } from "./markdown.js?v=4187709747703877625";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=4187709747703877625";
-import { createReadingRoom } from "./reading.js?v=4187709747703877625";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4187709747703877625";
-import { createVoiceSettings } from "./voice-settings.js?v=4187709747703877625";
-import { installSelectSheet } from "./select-sheet.js?v=4187709747703877625";
+const FRONTEND_BUILD = "10899547287247706113";
+import { createSummaryUi } from "./summary-ui.js?v=10899547287247706113";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10899547287247706113";
+import { renderMarkdown } from "./markdown.js?v=10899547287247706113";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=10899547287247706113";
+import { createReadingRoom } from "./reading.js?v=10899547287247706113";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10899547287247706113";
+import { createVoiceSettings } from "./voice-settings.js?v=10899547287247706113";
+import { installSelectSheet } from "./select-sheet.js?v=10899547287247706113";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=4187709747703877625";
+import { createMindUI } from "./mind-ui.js?v=10899547287247706113";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5783,6 +5783,7 @@ const capabilityKindLabels = {
 const capabilityStatusLabels = {
   available: "可用", ready: "就绪", configured: "已配置", conditional: "依本轮条件",
   disabled: "已关闭", manual: "手动可用", paused: "后台暂停", unavailable: "不可用", unsupported: "当前通道不支持",
+  unverified: "未确认支持",
 };
 const capabilityChannelLabels = {
   codex: "Codex", openai_compatible: "OpenAI 兼容", anthropic_compatible: "Anthropic 兼容",
@@ -5802,10 +5803,10 @@ function capabilityBadge(text, kind = "") {
   return badge;
 }
 
-function capabilityChannels(channels = []) {
+function capabilityChannels(channels = [], channelStates = capabilityData?.channels) {
   const row = capabilityElement("div", "capability-channels");
   for (const channel of channels) {
-    const status = capabilityData?.channels?.[channel] || "unavailable";
+    const status = channelStates?.[channel] || "unavailable";
     row.append(capabilityBadge(`${capabilityChannelLabels[channel] || channel} · ${capabilityStatusLabels[status] || status}`, status));
   }
   return row;
@@ -5861,7 +5862,11 @@ function showCapabilityTab(tab, skill = "") {
 function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
-  body.append(capabilityChannels(item.channels));
+  body.append(capabilityChannels(item.channels, item.channel_states));
+  if (item.native_channel_states) {
+    body.append(capabilityElement("small", "", "服务商原生搜索"));
+    body.append(capabilityChannels(Object.keys(item.native_channel_states), item.native_channel_states));
+  }
   if (item.id === "visual_works") {
     capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
     capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");
@@ -5870,10 +5875,11 @@ function renderCapabilityCard(item) {
   capabilityField(body, "执行入口", item.entry);
   capabilityField(body, "结果反馈", item.feedback);
   capabilityField(body, "关联工具", item.tools?.join(" · "));
+  if (item.kind === "provider_native") capabilityField(body, "使用范围", item.guide);
   const actions = capabilityElement("div", "capability-actions");
-  actions.append(capabilityAction("查看技能说明", () => showCapabilityTab("skills", item.skill)));
+  if (item.skill) actions.append(capabilityAction("查看技能说明", () => showCapabilityTab("skills", item.skill)));
   if (item.settings) actions.append(capabilityAction("相关配置", () => openCapabilitySettings(item.settings)));
-  body.append(actions);
+  if (item.skill || item.settings) body.append(actions);
   return card;
 }
 
@@ -5981,7 +5987,11 @@ function renderCapabilityCenter(selected = "") {
     const groups = capabilityTab === "tools" ? capabilityToolGroups : capabilityTab === "skills" ? capabilitySkillGroups
       : ["native", "extension", "protocol", "automatic", "user"].map(id => [id, capabilityKindLabels[id], ""]);
     for (const [id, name, description] of groups) {
-      const members = items.filter(item => (capabilityTab === "tools" ? item.scope : capabilityTab === "skills" ? capabilitySkillGroup(item.id) : item.kind) === id);
+      const members = items.filter(item => {
+        const group = capabilityTab === "tools" ? item.scope : capabilityTab === "skills" ? capabilitySkillGroup(item.id)
+          : item.kind === "provider_native" ? "native" : item.kind;
+        return group === id;
+      });
       if (!members.length) continue;
       const { card, body } = capabilityCard(name, "", description);
       card.classList.add("capability-group");
@@ -6889,6 +6899,125 @@ function htmlWorkTitle(source) {
   return title ? title.slice(0, 120) : "互动作品";
 }
 
+function webSourceHost(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "网页"; }
+}
+
+function webSourceIcon(source) {
+  const site = webSourceHost(source.url);
+  const icon = document.createElement("span");
+  icon.className = "web-source-icon";
+  icon.setAttribute("aria-hidden", "true");
+  const fallback = () => { icon.replaceChildren(document.createTextNode((site[0] || "网").toUpperCase())); };
+  if (source.site_icon) {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    image.src = source.site_icon;
+    image.addEventListener("error", fallback, { once: true });
+    icon.append(image);
+  } else {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    image.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(site)}&sz=64`;
+    image.addEventListener("error", fallback, { once: true });
+    icon.append(image);
+  }
+  return icon;
+}
+
+function webSourceDate(value) {
+  if (!value) return "";
+  const match = String(value).match(/^(\d{4})[-/.]?(\d{2})?[-/.]?(\d{2})?/);
+  if (!match) return String(value);
+  return [match[1], match[2], match[3]].filter(Boolean).join(".");
+}
+
+function openWebSources(message, source = null) {
+  const items = Array.isArray(message.meta?.presentation?.sources) ? message.meta.presentation.sources : [];
+  if (!items.length) return;
+  const chatScrollTop = messages.scrollTop;
+  const dialog = document.createElement("dialog");
+  dialog.className = "model-sheet web-sources-sheet";
+  dialog.setAttribute("aria-labelledby", "webSourcesTitle");
+  const handleZone = document.createElement("div");
+  handleZone.className = "sheet-handle-zone";
+  handleZone.dataset.cp = "none";
+  const handle = document.createElement("span");
+  handle.className = "sheet-handle";
+  handle.setAttribute("aria-hidden", "true");
+  handleZone.append(handle);
+  const head = document.createElement("div");
+  head.className = "model-sheet-head";
+  const heading = document.createElement("h2");
+  heading.id = "webSourcesTitle";
+  heading.textContent = `来源 · ${items.length}`;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.setAttribute("aria-label", "关闭来源");
+  close.textContent = "×";
+  close.addEventListener("click", () => closeSurfaceDialog(dialog));
+  head.append(heading, close);
+  const scroll = document.createElement("div");
+  scroll.className = "model-sheet-scroll web-sources-list";
+  for (const item of items) {
+    const link = document.createElement("a");
+    link.className = "web-source-row";
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const icon = webSourceIcon(item);
+    const copy = document.createElement("span");
+    copy.className = "web-source-copy";
+    const site = document.createElement("strong");
+    site.className = "web-source-site";
+    site.textContent = item.site_name || webSourceHost(item.url);
+    const title = document.createElement("span");
+    title.className = "web-source-title";
+    title.textContent = item.title || item.url;
+    const date = document.createElement("small");
+    date.className = "web-source-date";
+    date.textContent = webSourceDate(item.published_at);
+    copy.append(site, title);
+    if (date.textContent) copy.append(date);
+    link.append(icon, copy);
+    scroll.append(link);
+  }
+  dialog.append(handleZone, head, scroll);
+  dialog.addEventListener("click", event => { if (event.target === dialog) closeSurfaceDialog(dialog); });
+  dialog.addEventListener("cancel", event => { event.preventDefault(); closeSurfaceDialog(dialog); });
+  dialog.addEventListener("close", () => {
+    resetSurfaceDialog(dialog);
+    dialog.remove();
+    if (messages.scrollTop !== chatScrollTop) messages.scrollTop = chatScrollTop;
+  });
+  document.body.append(dialog);
+  bindSheetDrag(dialog, handleZone);
+  showSurfaceDialog(dialog, source);
+}
+
+function webSourcesButton(message, source = null) {
+  const items = message.meta?.presentation?.sources;
+  if (!Array.isArray(items) || !items.length) return null;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-tool web-sources-trigger";
+  button.dataset.cp = "tiny";
+  button.setAttribute("aria-label", `来源 · ${items.length}`);
+  const icons = document.createElement("span");
+  icons.className = "web-sources-icons";
+  for (const item of items.slice(0, 3)) icons.append(webSourceIcon(item));
+  const label = document.createElement("span");
+  label.className = "web-sources-label";
+  label.textContent = "来源";
+  button.append(icons, label);
+  button.addEventListener("click", () => openWebSources(message, source || button));
+  return button;
+}
+
 function openVisualWorkSheet(segment, title, source) {
   const chatScrollTop = messages.scrollTop;
   const dialog = document.createElement("dialog");
@@ -7750,6 +7879,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       if (sourceMessage && sourceMessage.from !== "bridge") {
         tools.append(messageTool("重新生成", RETRY_ICON, button => regenerateReply(message, sourceMessage, button)));
       }
+      const sourcesButton = webSourcesButton(message);
+      if (sourcesButton) tools.append(sourcesButton);
     } else if (replyStatus === "failed") {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }

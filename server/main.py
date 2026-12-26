@@ -41,6 +41,7 @@ from server.codex_chat import (
     codex_cli_status,
     codex_rate_limits,
     codex_route,
+    codex_web_search_supported,
     list_codex_model_capabilities,
     list_codex_models,
     resolve_codex_reasoning_effort,
@@ -634,6 +635,7 @@ async def _generate_isolated_text(
         async for event in _codex_events(
             prompt, command=build_policy_command(
                 policy, disable_mcp=True, bounded_connection_retries=bool(current_call.get() and current_call.get().automatic) or action_observer is not None,
+                web_search=bool(hook_context and not hook_context.appointment),
             ), model=selected,
             **({"space_continuity": options["continuity"], "hook_context": hook_context} if hook_context else {}),
         ):
@@ -644,6 +646,12 @@ async def _generate_isolated_text(
             elif event.kind == "completed":
                 completed = True
                 final_text = (event.final_agent_text if hook_context else "") or event.text
+            elif event.kind == "completed" and event.sources:
+                if action_observer is not None:
+                    action_observer({"sources": list(event.sources)})
+                scope = current_call.get()
+                if scope is not None and scope.observe_sources is not None:
+                    scope.observe_sources(list(event.sources))
             elif action_observer is not None and event.kind == "usage" and event.usage is not None:
                 action_observer({"usage": event.usage})
             elif action_observer is not None and event.kind == "reconnect_started":
@@ -677,6 +685,10 @@ async def _generate_isolated_text(
         "_usage_observer": usage_observer,
         **({"_action_call_observer": action_observer} if action_observer is not None else {}),
     })
+    if isinstance(answer, dict) and answer.get("_sources"):
+        scope = current_call.get()
+        if scope is not None and scope.observe_sources is not None:
+            scope.observe_sources(answer["_sources"])
     return str(answer.get("text") or "")
 
 
@@ -768,6 +780,7 @@ async def collect_codex_reply(
     context_items = model_input_context_items(model_input, for_api=True, layered=True)
     streamed_reply = ""
     completed_reply = ""
+    reply_sources: list[dict[str, object]] = []
     succeeded = False
     usage: dict[str, object] = {}
     context_observer = external.get("_context_prepared_observer")
@@ -809,6 +822,8 @@ async def collect_codex_reply(
             options["chat"] = chat
         elif any(item.get("visual_reference") for item in attachments):
             prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
+        if scope and scope.source == "chat" and not scope.automatic and daily_chat(conversation_id) and external.get("_allow_local_memory"):
+            options["web_search"] = True
         events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
         try:
             async for event in events:
@@ -827,6 +842,8 @@ async def collect_codex_reply(
                 elif event.get("type") == "done":
                     succeeded = event.get("ok") is True
                     completed_reply = str(event.get("text") or "")
+                    if isinstance(event.get("sources"), list):
+                        reply_sources = event["sources"]
         finally:
             await events.aclose()
             observer = external.get("_usage_observer")
@@ -842,7 +859,9 @@ async def collect_codex_reply(
         "drive_effects_keys": final_reply.count('"drive_effects"'),
     }
     return {"text": final_reply, "route": codex_route(selected_model),
-            "usage": normalize_codex_usage(usage), "capture": capture, **({"_chat_turn": chat} if chat else {})}
+            "usage": normalize_codex_usage(usage), "capture": capture,
+            **({"_chat_turn": chat} if chat else {}),
+            **({"_sources": reply_sources} if reply_sources else {})}
 
 
 async def prepare_provider_prompt(
@@ -2281,7 +2300,8 @@ async def get_capability_center():
     states = {
         "image_generation": tool_state if visual_service.profiles()["active"] else "unavailable",
         "image_read": tool_state,
-        "core_memory": tool_state, "memory_lookup": tool_state, "skill_reference": tool_state,
+        "core_memory": tool_state, "memory_lookup": tool_state, "history_lookup": tool_state,
+        "skill_reference": tool_state,
         "chat_format": "conditional", "memory_tags": "conditional", "thoughts": "conditional",
         "drives": "conditional", "inside": "conditional", "reading_actions": "conditional",
         "actions": "conditional" if actions["enabled"] else "disabled",
@@ -2299,7 +2319,23 @@ async def get_capability_center():
         states["voice"] = "conditional" if voice["enabled"] and voice["default_id"] and voice["daily_limit"] > 0 else "disabled"
     except TTSError:
         states["voice"] = "unavailable"
-    return {**center_catalog(space_continuity, states), "channels": channels}
+    web_search_channels = {
+        name: "unavailable" if channels[name] == "unavailable" else "unverified"
+        for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
+    }
+    if codex == "ready" and codex_web_search_supported():
+        web_search_channels["codex"] = "available"
+    for name in ("openai_compatible", "anthropic_compatible"):
+        if local_executor.has_native_web_search(name):
+            web_search_channels[name] = "conditional"
+    states["web_search"] = tool_state
+    states["web_fetch"] = tool_state
+    tool_channels = {
+        name: "unavailable" if channels[name] == "unavailable" else "conditional"
+        for name in TOOL_CHANNELS
+    }
+    return {**center_catalog(space_continuity, states, web_search_channels=web_search_channels,
+                             web_tool_channels=tool_channels), "channels": channels}
 
 
 @app.get("/relay/app/capabilities/skills/{skill_id}")

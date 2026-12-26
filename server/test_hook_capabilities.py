@@ -16,6 +16,7 @@ from server.events import EventHub
 from server.inner_actions import ActionService, enqueue, now
 from server.dreams import stamp
 from server.integrations import LocalExecutor
+from server.model_calls import call_scope
 from server.reading import ReadingLibrary
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
@@ -276,6 +277,74 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
         await self.service.tick()
         self.assertEqual(len(self.requests), 1)
 
+    async def test_official_deepseek_search_in_chat_and_hook_keeps_local_tools_and_budget(self):
+        config = self.executor.configs["openai_compatible"]
+        config.update(base_url="https://api.deepseek.com/v1", model="deepseek-flash")
+        self.assertTrue(self.executor.has_native_web_search("openai_compatible"))
+        native_calls = [{"index": 0, "calls": [{"type": "deepseek_web_search", "status": "completed"}]}]
+        chat = {"choices": [{"message": {"content": "搜索后的文字", "server_tool_calls": native_calls}}]}
+        self.responses = [chat]
+        request_details = []
+        chat_job = {"provider_id": "openai_compatible", "text": "测试", "_allow_local_memory": True,
+                    "_projection_observer": request_details.append}
+        with call_scope("chat", "main"):
+            result = await self.executor.execute(chat_job)
+        self.assertEqual(result["text"], "搜索后的文字")
+        self.assertIn("deepseek_web_search", request_details[0]["request_tool_names"])
+        self.assertIn({"type": "deepseek_web_search"}, self.requests[0]["tools"])
+        self.assertIn(READ_SKILL, request_details[0]["request_tool_names"])
+        self.assertNotIn("tool_choice", self.requests[0])
+
+        combined = self.tools(self.extension("memory.search", query="旧港口"))
+        combined["choices"][0]["message"].update(server_tool_calls=native_calls, reasoning_content="继续本地查询")
+        self.responses = [combined, self.final({"decision": "none"})]
+        self.service.save_settings({"request_limit": 2})
+        self.queue()
+        await self.service.tick()
+        first, last = self.requests[1:]
+        self.assertIn({"type": "deepseek_web_search"}, first["tools"])
+        self.assertNotIn("tool_choice", first)
+        self.assertEqual(last["tool_choice"], "none")
+        assistant = last["messages"][-2]
+        self.assertEqual(assistant["server_tool_calls"], native_calls)
+        self.assertEqual(assistant["reasoning_content"], "继续本地查询")
+        self.assertEqual(self.service.list()["decisions"][0]["model_requests"]["requests"], 2)
+        self.publish.assert_not_called()
+
+        config["base_url"] = "https://relay.test/v1"
+        self.assertFalse(self.executor.has_native_web_search("openai_compatible"))
+        self.responses = [chat]
+        with call_scope("chat", "main"):
+            await self.executor.execute(chat_job)
+        self.assertNotIn({"type": "deepseek_web_search"}, self.requests[-1]["tools"])
+
+    async def test_public_web_tools_are_available_to_hook_through_same_registry(self):
+        self.service.save_settings({"request_limit": 2})
+        search = {"query": "旧港口", "engine": "searxng", "source": "https://searxng.world/search",
+                  "results": [{"title": "灯塔资料", "url": "https://example.com/light", "snippet": "外部摘要"}]}
+        page = {"source": "https://example.com/light", "title": "灯塔资料", "text": "外部正文", "truncated": False}
+        self.responses = [
+            self.tools(self.extension("web.search", query="旧港口"),
+                       self.extension("web.fetch", url="https://example.com/light")),
+            self.final({"decision": "none"}),
+        ]
+        self.queue()
+        with patch("server.capabilities.search_web", return_value=search), \
+             patch("server.capabilities.fetch_page", return_value=page):
+            await self.service.tick()
+        self.assertEqual(len(self.requests), 2)
+        first = self.requests[0]
+        names = [tool["function"]["name"] for tool in first["tools"]]
+        self.assertIn("home_execute_capability", names)
+        self.assertIn("web_search", json.dumps(first, ensure_ascii=False))
+        self.assertIn("web_fetch", json.dumps(first, ensure_ascii=False))
+        self.assertIn("灯塔资料", json.dumps(self.requests[1], ensure_ascii=False))
+        calls = self.service.list()["decisions"][0]["capability_calls"]
+        self.assertEqual([call["operation"] for call in calls], ["web.search", "web.fetch"])
+        self.assertTrue(all(call["status"] == "succeeded" for call in calls))
+        self.assertFalse(calls[0]["result"]["result"]["results"][0]["url"].startswith("http://127."))
+        self.publish.assert_not_called()
+
     async def test_generation_binds_real_autonomous_message_and_publishes_once(self):
         self.visual.configure(profile=Profile(label="mock", url="https://mock.test/images/generations", model="mock", key="fake"))
         def final(body):
@@ -328,13 +397,16 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.service.save_settings({"model_provider": "codex", "model": "fixture", "request_limit": 2})
         observed = []
         async def events(command, **kwargs):
+            self.assertIn('web_search="live"', command)
             yield CodexAppServerEvent("request_dispatching")
             yield CodexAppServerEvent("request_submitted")
             observed.append(await kwargs["call_dynamic_tool"](READ_SKILL, {"skill": "image_read"}))
             yield CodexAppServerEvent("usage", turn_usage={"inputTokens": 17, "outputTokens": 5})
             yield CodexAppServerEvent("completed", final_agent_text='{"decision":"none"}')
         self.queue()
-        with patch("server.codex_chat.stream_codex_app_server", events), patch.dict(main.os.environ, {"CODEX_BIN": "mock-codex"}):
+        with (patch("server.codex_chat.stream_codex_app_server", events),
+              patch("server.codex_chat.codex_web_search_supported", return_value=True),
+              patch.dict(main.os.environ, {"CODEX_BIN": "mock-codex"})):
             await self.service.tick()
         self.assertIn("image.read", observed[0])
         model = self.service.list()["decisions"][0]["model_requests"]
@@ -370,3 +442,46 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(row["presentation"])["visual_jobs"][0]["status"], "failed")
         self.assertEqual(self.service.list()["decisions"][0]["visual_jobs"][0]["status"], "failed")
         self.assertEqual(len(self.requests), 1)
+
+
+
+# Standalone coverage shares the same mock-only fixture through explicit setup.
+class HookSourceDisplayTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = HookCapabilityTests.asyncSetUp
+    request = HookCapabilityTests.request
+    queue = HookCapabilityTests.queue
+    final = HookCapabilityTests.final
+    tools = HookCapabilityTests.tools
+    extension = HookCapabilityTests.extension
+    async def test_hook_message_saves_deduplicated_public_web_sources(self):
+        self.service.save_settings({"request_limit": 2})
+        search = {"query": "旧港口", "engine": "searxng", "source": "https://searxng.world/search",
+                  "results": [
+                      {"title": "灯塔资料", "url": "https://example.com/light", "snippet": "外部摘要"},
+                      {"title": "重复", "url": "https://example.com/light"},
+                  ]}
+        page = {"source": "https://example.com/light", "title": "灯塔资料", "text": "外部正文",
+                "truncated": False, "published_at": "2026-03-04"}
+        self.responses = [
+            self.tools(self.extension("web.search", query="旧港口"),
+                       self.extension("web.fetch", url="https://example.com/light")),
+            self.final({"decision": "execute", "action": "send_message", "body": "查到的资料"}),
+        ]
+        self.queue()
+        with patch("server.capabilities.search_web", return_value=search), \
+             patch("server.capabilities.fetch_page", return_value=page):
+            await self.service.tick()
+        self.publish.assert_awaited_once()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        presentation = json.loads(row["presentation"])
+        self.assertEqual(presentation["sources"], [{
+            "url": "https://example.com/light", "title": "灯塔资料", "site_name": "example.com",
+            "published_at": "2026-03-04", "source": "web.fetch",
+        }])
+
+    async def test_hook_without_sources_has_no_source_field(self):
+        self.responses = [self.final({"decision": "execute", "action": "send_message", "body": "没有联网"})]
+        self.queue()
+        await self.service.tick()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        self.assertNotIn("sources", json.loads(row["presentation"]))

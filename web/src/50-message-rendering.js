@@ -127,6 +127,125 @@ function htmlWorkTitle(source) {
   return title ? title.slice(0, 120) : "互动作品";
 }
 
+function webSourceHost(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "网页"; }
+}
+
+function webSourceIcon(source) {
+  const site = webSourceHost(source.url);
+  const icon = document.createElement("span");
+  icon.className = "web-source-icon";
+  icon.setAttribute("aria-hidden", "true");
+  const fallback = () => { icon.replaceChildren(document.createTextNode((site[0] || "网").toUpperCase())); };
+  if (source.site_icon) {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    image.src = source.site_icon;
+    image.addEventListener("error", fallback, { once: true });
+    icon.append(image);
+  } else {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    image.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(site)}&sz=64`;
+    image.addEventListener("error", fallback, { once: true });
+    icon.append(image);
+  }
+  return icon;
+}
+
+function webSourceDate(value) {
+  if (!value) return "";
+  const match = String(value).match(/^(\d{4})[-/.]?(\d{2})?[-/.]?(\d{2})?/);
+  if (!match) return String(value);
+  return [match[1], match[2], match[3]].filter(Boolean).join(".");
+}
+
+function openWebSources(message, source = null) {
+  const items = Array.isArray(message.meta?.presentation?.sources) ? message.meta.presentation.sources : [];
+  if (!items.length) return;
+  const chatScrollTop = messages.scrollTop;
+  const dialog = document.createElement("dialog");
+  dialog.className = "model-sheet web-sources-sheet";
+  dialog.setAttribute("aria-labelledby", "webSourcesTitle");
+  const handleZone = document.createElement("div");
+  handleZone.className = "sheet-handle-zone";
+  handleZone.dataset.cp = "none";
+  const handle = document.createElement("span");
+  handle.className = "sheet-handle";
+  handle.setAttribute("aria-hidden", "true");
+  handleZone.append(handle);
+  const head = document.createElement("div");
+  head.className = "model-sheet-head";
+  const heading = document.createElement("h2");
+  heading.id = "webSourcesTitle";
+  heading.textContent = `来源 · ${items.length}`;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.setAttribute("aria-label", "关闭来源");
+  close.textContent = "×";
+  close.addEventListener("click", () => closeSurfaceDialog(dialog));
+  head.append(heading, close);
+  const scroll = document.createElement("div");
+  scroll.className = "model-sheet-scroll web-sources-list";
+  for (const item of items) {
+    const link = document.createElement("a");
+    link.className = "web-source-row";
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const icon = webSourceIcon(item);
+    const copy = document.createElement("span");
+    copy.className = "web-source-copy";
+    const site = document.createElement("strong");
+    site.className = "web-source-site";
+    site.textContent = item.site_name || webSourceHost(item.url);
+    const title = document.createElement("span");
+    title.className = "web-source-title";
+    title.textContent = item.title || item.url;
+    const date = document.createElement("small");
+    date.className = "web-source-date";
+    date.textContent = webSourceDate(item.published_at);
+    copy.append(site, title);
+    if (date.textContent) copy.append(date);
+    link.append(icon, copy);
+    scroll.append(link);
+  }
+  dialog.append(handleZone, head, scroll);
+  dialog.addEventListener("click", event => { if (event.target === dialog) closeSurfaceDialog(dialog); });
+  dialog.addEventListener("cancel", event => { event.preventDefault(); closeSurfaceDialog(dialog); });
+  dialog.addEventListener("close", () => {
+    resetSurfaceDialog(dialog);
+    dialog.remove();
+    if (messages.scrollTop !== chatScrollTop) messages.scrollTop = chatScrollTop;
+  });
+  document.body.append(dialog);
+  bindSheetDrag(dialog, handleZone);
+  showSurfaceDialog(dialog, source);
+}
+
+function webSourcesButton(message, source = null) {
+  const items = message.meta?.presentation?.sources;
+  if (!Array.isArray(items) || !items.length) return null;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-tool web-sources-trigger";
+  button.dataset.cp = "tiny";
+  button.setAttribute("aria-label", `来源 · ${items.length}`);
+  const icons = document.createElement("span");
+  icons.className = "web-sources-icons";
+  for (const item of items.slice(0, 3)) icons.append(webSourceIcon(item));
+  const label = document.createElement("span");
+  label.className = "web-sources-label";
+  label.textContent = "来源";
+  button.append(icons, label);
+  button.addEventListener("click", () => openWebSources(message, source || button));
+  return button;
+}
+
 function openVisualWorkSheet(segment, title, source) {
   const chatScrollTop = messages.scrollTop;
   const dialog = document.createElement("dialog");
@@ -988,6 +1107,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       if (sourceMessage && sourceMessage.from !== "bridge") {
         tools.append(messageTool("重新生成", RETRY_ICON, button => regenerateReply(message, sourceMessage, button)));
       }
+      const sourcesButton = webSourcesButton(message);
+      if (sourcesButton) tools.append(sourcesButton);
     } else if (replyStatus === "failed") {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }

@@ -12,7 +12,8 @@ const sources = ["50-message-rendering.js", "60-chat-history.js"]
   .join("\n");
 
 class Element {
-  constructor() {
+  constructor(tag = "") {
+    this.tag = tag;
     this.children = []; this.parent = null; this.id = ""; this.dataset = {};
     this.className = ""; this._text = ""; this.attributes = {};
     this.listeners = {};
@@ -53,8 +54,13 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(event, listener) { this.listeners[event] = listener; }
   querySelector(selector) {
-    return selector === ".message-content"
-      ? this.children.find(child => child.className === "message-content") || null : null;
+    const className = selector.startsWith(".") ? selector.slice(1) : null;
+    const visit = node => {
+      if (className && node.className?.split(" ").includes(className)) return node;
+      for (const child of node.children || []) { const found = visit(child); if (found) return found; }
+      return null;
+    };
+    return visit(this);
   }
   querySelectorAll() { return []; }
 }
@@ -74,10 +80,15 @@ function fixture() {
     visualSegments, suppressStreamingWorks, chatMarkdownText, messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
     lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
     document: {
-      createElement: () => new Element(),
+      body: new Element("body"),
+      createElement: tag => new Element(tag),
       querySelector: selector => selector === "#liveReplyPreview"
         ? messages.children.find(child => child.id === "liveReplyPreview") || null : null,
     },
+    showSurfaceDialog(dialog) { dialog.open = true; },
+    closeSurfaceDialog(dialog) { dialog.open = false; },
+    resetSurfaceDialog() {},
+    bindSheetDrag() {},
     chatMessageSegments(value, style) { splits += 1; return chatMessageSegments(value, style); },
     summaryUi: { refreshProgress() {} },
     renderChatMarkdown(node, value) {
@@ -472,4 +483,38 @@ test("attachment prompts stay hidden while identical authored text and photos re
 
   context.render(message);
   assert.equal(content().children[0].textContent, text);
+});
+
+test("web sources appear in the existing message toolbar only when real sources exist", async () => {
+  const ui = fixture();
+  const source = { url: "https://example.com/article", title: "一篇真实文章", site_name: "示例网站",
+    published_at: "2026-03-04T12:00:00Z", site_icon: "https://example.com/icon.png", source: "web.fetch" };
+  ui.context.render({
+    id: replyMessageId, from: "ai", kind: "reply", text: "回复正文", ts: "2026-11-15T01:00:00Z",
+    meta: { conversation_id: "main", reply_status: "succeeded", reply_to_message_id: sourceMessageId,
+      presentation: { sources: [source, { ...source }] } },
+  });
+  const group = ui.context.messageNodes.get(replyMessageId);
+  const tools = group.querySelector(".message-tools");
+  const trigger = tools.children.find(item => item.className.includes("web-sources-trigger"));
+  assert.ok(trigger);
+  assert.equal(trigger.textContent, "来源");
+  trigger.listeners.click();
+  const sheet = ui.context.document.body.children.find(item => item.className === "model-sheet web-sources-sheet");
+  assert.ok(sheet, "source sheet reuses model-sheet");
+  const scroll = sheet.children.find(item => item.className.includes("model-sheet-scroll"));
+  assert.ok(scroll);
+  const row = scroll.children[0];
+  assert.equal(row.tag, "a");
+  assert.equal(row.href, "https://example.com/article");
+  assert.match(row.textContent, /示例网站/);
+  assert.match(row.textContent, /一篇真实文章/);
+  assert.match(row.textContent, /2026\.03\.04/);
+
+  ui.context.render({
+    id: 12, from: "ai", kind: "reply", text: "没有来源", ts: "2026-11-15T01:01:00Z",
+    meta: { conversation_id: "main", reply_status: "succeeded", reply_to_message_id: sourceMessageId },
+  });
+  assert.equal(ui.context.messageNodes.get(12).querySelector(".message-tools").children
+    .some(item => item.className.includes("web-sources-trigger")), false);
 });

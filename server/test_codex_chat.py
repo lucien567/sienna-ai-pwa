@@ -23,7 +23,9 @@ from server.integrations import (
     build_companion_instructions,
 )
 from server.main import collect_codex_reply
+from server.model_calls import call_scope
 from server.model_input import ModelInput, context_items, serialize_model_input, serialize_summary_context
+from server.storage import ChatStorage
 
 
 class CodexChatConfigurationTest(unittest.TestCase):
@@ -78,6 +80,18 @@ class CodexChatConfigurationTest(unittest.TestCase):
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex"})
     def test_policy_command_inherits_project_instruction_limit(self):
         self.assertIn("project_doc_max_bytes=0", build_policy_command("policy"))
+
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex"}, clear=True)
+    def test_web_search_only_enables_the_native_tool_on_official_route(self):
+        with tempfile.TemporaryDirectory() as directory, patch("server.codex_chat._CHAT_HOME", Path(directory)):
+            self.assertIn('web_search="disabled"', build_codex_command())
+            for args in (build_codex_command(web_search=True), build_policy_command("hook", web_search=True)):
+                self.assertIn('web_search="live"', args)
+                self.assertIn("features.shell_tool=false", args)
+                self.assertIn("mcp_servers={}", args)
+            (Path(directory) / "config.toml").write_text('model_provider = "proxy"\n')
+            self.assertIn('web_search="disabled"', build_codex_command(web_search=True))
+            self.assertIn('web_search="disabled"', build_context_summary_command())
 
     def test_persona_core_and_bubble_format_are_chat_instructions(self):
         self.assertIn("我是 Lucien。", PERSONA_CORE)
@@ -181,9 +195,12 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        async def fake_stream(message, image_paths, model, reasoning_effort, *, space_continuity, current_message_id):
+        async def fake_stream(message, image_paths, model, reasoning_effort, *,
+                              space_continuity, current_message_id, web_search, chat):
             self.assertTrue(callable(space_continuity.create_memory))
             self.assertEqual(current_message_id, 7)
+            self.assertTrue(web_search)
+            self.assertIs(chat.value, model_input)
             calls.append((message, [Path(path).read_bytes() for path in image_paths], model, reasoning_effort))
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True, "text": complete_reply}
@@ -198,6 +215,8 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             capabilities = list_codex_model_capabilities(catalog)
 
         with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            call_scope("chat", "main", 7, storage=ChatStorage(Path(storage_dir) / "test.db")),
             patch("server.main.stream_chat_events", new=fake_stream),
             patch("server.main.prepare_image", return_value=(b"prepared-image", "image/jpeg")),
             patch("server.main.local_executor.chat_settings", return_value={
@@ -207,6 +226,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.list_codex_model_capabilities", return_value=capabilities),
         ):
             reply = await collect_codex_reply("main", 7, {
+                "_allow_local_memory": True,
                 "_projected_input": model_input,
                 "_reply_delta_observer": streamed.append,
             }, [{"kind": "image", "path": r"C:\images\scan.png"}])

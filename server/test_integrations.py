@@ -19,6 +19,27 @@ from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    def test_deepseek_stream_preserves_server_search_fields_for_tool_continuation(self):
+        server_calls = [{"index": 0, "calls": [{"type": "deepseek_web_search", "status": "completed"}]}]
+        events = [
+            {"choices": [{"delta": {"reasoning_content": "before search"}}]},
+            {"choices": [{"delta": {}, "server_tool_event": {"type": "step_reasoning_done"}}]},
+            {"choices": [{"delta": {"reasoning_content": "after search"}}]},
+            {"choices": [{"delta": {"content": "answer", "server_tool_calls": server_calls}}]},
+        ]
+        stream = "".join("data: " + json.dumps(event) + "\n\n" for event in events) + "data: [DONE]\n\n"
+        deltas = []
+        with patch("server.integrations.urlopen", return_value=io.BytesIO(stream.encode())):
+            response = LocalExecutor._stream_api_tool_turn(
+                "https://api.deepseek.com/v1/chat/completions", {},
+                {"tools": [{"type": "deepseek_web_search"}]}, False, deltas.append,
+            )
+        message = response["choices"][0]["message"]
+        self.assertEqual(message["server_tool_calls"], server_calls)
+        self.assertEqual(message["reasoning_content"], "after search")
+        self.assertEqual(message["tool_calls"], [])
+        self.assertEqual(deltas, ["answer"])
+
     async def test_dream_requires_normal_provider_finish_even_with_closed_tags(self):
         from server.model_calls import call_scope
 
