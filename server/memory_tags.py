@@ -63,9 +63,10 @@ def emit_instructions(moods=MOODS, *, chat=False, include_moods=True):
 def organizer_emit_instructions(moods, *, historical=False):
     tags = ("memory", "feel", "knowledge") if historical else TAGS
     return (
-        MEMORY_WRITING_RULES + "\n每条记忆使用一个标签，内含 JSON 对象。"
+        MEMORY_WRITING_RULES + "\n每条新增记忆用一个完整标签，开始标签和结束标签必须同名。"
+        "标签内只放一个 JSON 对象，body 为 1 至 2000 字符的字符串。"
         + _tag_examples(tags, ',"source_ids":[123]')
-        + "source_ids 填入本批真实互动中对应消息的整数 id，123 仅为示例。"
+        + "每个标签须含 1 至 24 个本批真实互动中正文非空的整数消息 ID，填在 source_ids 数组中。123 仅为示例，不是来源。"
         + "intensity 范围 0 到 10，可选 weight（0 到 1）、pinned（布尔值）。"
         + "mood 从已启用的情绪 ID 中选择：" + ", ".join(moods) + "。"
     )
@@ -152,6 +153,21 @@ def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS, a
     if issues is not None and _TAG_DELIMITER.search(_PATTERN.sub("", text)):
         issues.append("记忆标签未闭合")
     return [record for record in slots if record is not None], slots.count(None)
+
+def organizer_action_json(text):
+    """Remove complete memory tags using the same boundaries as record parsing."""
+    for match in _PATTERN.finditer(text):
+        if _TAG_DELIMITER.search(match[2]):
+            try:
+                json.loads(match[2])
+            except (ValueError, RecursionError):
+                raise ValueError(f"记忆标签未闭合（<{match[1]}>）") from None
+    remainder = _PATTERN.sub("", text).strip()
+    unmatched = _TAG_DELIMITER.search(remainder)
+    if unmatched:
+        raise ValueError(f"记忆标签未闭合（未配对的 {unmatched[0]}）")
+    return remainder
+
 
 def near_duplicate(left, right):
     def grams(text):

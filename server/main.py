@@ -645,7 +645,7 @@ async def _generate_isolated_text(
                     raise ValueError("memory action output exceeded the limit")
             elif event.kind == "completed":
                 completed = True
-                final_text = (event.final_agent_text if hook_context else "") or event.text
+                final_text = (event.final_agent_text if organizer or hook_context else "") or event.text
             elif event.kind == "completed" and event.sources:
                 if action_observer is not None:
                     action_observer({"sources": list(event.sources)})
@@ -663,7 +663,10 @@ async def _generate_isolated_text(
             if not final_text.strip():
                 raise ProviderError("梦境模型未返回完整正文")
             return final_text
-        return (final_text or "".join(parts)) if hook_context else "".join(parts)
+        answer = final_text or "".join(parts)
+        if len(answer) > 36_000:
+            raise ValueError("memory action output exceeded the limit")
+        return answer
     if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
         raise ProviderError("unsupported summary provider")
     api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible"} else None
@@ -1334,9 +1337,15 @@ async def update_conversation_memory_organizer(conversation_id: str, body: Organ
 async def queue_conversation_memory_organizer(conversation_id: str):
     if await asyncio.to_thread(storage.get_conversation, conversation_id) is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    run_id = await asyncio.to_thread(storage.queue_manual_memory_organizer_run, conversation_id)
+    await asyncio.to_thread(storage.set_manual_organizer_series, conversation_id, True)
     memory_organizer.wake()
-    return {"run_id": run_id}
+    return {"started": True}
+
+
+@app.delete("/relay/app/conversations/{conversation_id}/memory-organizer")
+async def pause_conversation_memory_organizer(conversation_id: str):
+    await asyncio.to_thread(storage.set_manual_organizer_series, conversation_id, False)
+    return {"paused": True}
 
 
 def _memory_json_download(snapshot: dict, filename: str) -> Response:

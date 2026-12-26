@@ -254,8 +254,6 @@ class ModelCallsTest(unittest.IsolatedAsyncioTestCase):
         resumed = set_background_enabled(self.storage, True)["resumed_at"]
         fresh = exchange("你好")
         organizer = MemoryOrganizer(self.storage, SpaceContinuity(self.storage, None), None)
-        self.assertTrue(organizer._tokens_ready("c", 50))
-        self.assertFalse(organizer._tokens_ready("c", 50, completed_after=resumed))
         self.assertEqual([row["id"] for row in organizer._batch("c", completed_after=resumed)[0]], [fresh])
         self.assertEqual([row["id"] for row in organizer._batch("c")[0]], [old, fresh])
 

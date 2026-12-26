@@ -26,6 +26,7 @@ from server.dreams import decay_dreams
 
 
 _LOG = logging.getLogger(__name__)
+_MEMORY_ORGANIZER_RUN_LEASE = timedelta(minutes=5)
 
 
 _VISUAL_JOBS_SCHEMA = """
@@ -934,6 +935,7 @@ class ChatStorage:
                       lease_until TEXT,
                       processed_count INTEGER NOT NULL DEFAULT 0,
                       changed_count INTEGER NOT NULL DEFAULT 0,
+                      organizer_day TEXT,
                       error TEXT
                     );
                     CREATE UNIQUE INDEX IF NOT EXISTS memory_organizer_pending
@@ -1170,6 +1172,7 @@ class ChatStorage:
                     db.execute("DROP TABLE visual_jobs_legacy")
                 for table, columns in {
                     "visual_jobs": {"hook_decision_id": "INTEGER", "delivery_message_id": "INTEGER REFERENCES messages(id) ON DELETE SET NULL"},
+                    "memory_organizer_runs": {"organizer_day": "TEXT"},
                     "model_call_attempts": {"automatic": "INTEGER NOT NULL DEFAULT 0", "continuation_reservations": "INTEGER NOT NULL DEFAULT 0"},
                 }.items():
                     existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -2803,46 +2806,79 @@ class ChatStorage:
             self._save_catchup(db, state)
         return self.memory_catchup_status()
 
+    _ORDINARY_ORGANIZER_SOURCE = _UNORGANIZED_INTERACTIONS + """
+        AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)
+    """
+    # Shanghai calendar days for the message timestamps stored by Home.
+    _ORGANIZER_DAY = "date(source.created_at, '+08:00')"
+    _ORGANIZER_AUTO_KINDS = "('daily', 'daily_backlog', 'tokens', 'idle')"
+    _ORGANIZER_MANUAL_PREFIX = "memory_organizer_series:"
+
+    _AUTOMATIC_ORGANIZER_SOURCE = _ORDINARY_ORGANIZER_SOURCE + f"""
+        AND NOT EXISTS (
+            SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id
+            AND (r.status IN ('queued','running') OR
+                (r.organizer_day={_ORGANIZER_DAY} AND r.trigger_kind IN ('daily','daily_backlog')
+                 AND r.status IN ('failed','cancelled')
+                 AND NOT EXISTS (
+                    SELECT 1 FROM memory_organizer_runs recovered
+                    WHERE recovered.conversation_id=r.conversation_id AND recovered.organizer_day=r.organizer_day
+                    AND recovered.id>r.id AND recovered.status='succeeded'
+                    AND recovered.trigger_kind IN ('manual_requested','manual_series')
+                 )))
+        )
+    """
+
+    def _automatic_organizer_dates(self, db, now):
+        if not model_calls.background_state_from_db(db)["enabled"]:
+            return None
+        if db.execute("""
+            SELECT 1 FROM memory_organizer_runs
+            WHERE trigger_kind IN """ + self._ORGANIZER_AUTO_KINDS + """
+              AND (status='running' OR julianday(started_at)>julianday(?))
+        """, ((now - timedelta(minutes=5)).isoformat(),)).fetchone():
+            return None
+        local = now.astimezone(ZoneInfo("Asia/Shanghai"))
+        yesterday = (local.date() - timedelta(days=1)).isoformat()
+        day_start, day_end = self._memory_organizer_day_bounds(now)
+        backlog_used = db.execute("""
+            SELECT 1 FROM memory_organizer_runs WHERE trigger_kind='daily_backlog'
+              AND started_at>=? AND started_at<?
+        """, (day_start, day_end)).fetchone()
+        return yesterday, not backlog_used
+
     def pending_memory_organizer_conversations(self) -> list[dict]:
         self.initialize()
         with self._database() as db:
-            background = model_calls.background_state_from_db(db)
-            if not background["enabled"]:
+            dates = self._automatic_organizer_dates(db, datetime.now(timezone.utc))
+            if not dates:
                 return []
+            yesterday, backlog = dates
+            day = self._ORGANIZER_DAY
             rows = db.execute(
-                "WITH candidates AS (SELECT reply.conversation_id, MIN(c.completed_at) AS first_completed, "
-                "MAX(c.completed_at) AS last_completed " + self._UNORGANIZED_INTERACTIONS + """
-                AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)
-                AND NOT EXISTS (
-                    SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id
-                    AND r.status IN ('queued','running')
-                )
-                GROUP BY reply.conversation_id)
-                SELECT candidate.conversation_id FROM candidates candidate
-                WHERE (? IS NULL OR julianday(candidate.last_completed)>julianday(?)) AND NOT EXISTS (
-                    SELECT 1 FROM memory_organizer_runs r WHERE r.id=(
-                        SELECT MAX(latest.id) FROM memory_organizer_runs latest
-                        WHERE latest.conversation_id=candidate.conversation_id
-                          AND latest.trigger_kind NOT IN ('catchup','catchup_manual')
-                          AND latest.started_at IS NOT NULL
-                    ) AND (r.status='failed' OR r.started_at>=candidate.last_completed)
-                )
-                ORDER BY candidate.first_completed
-                """, (background["resumed_at"], background["resumed_at"]),
+                f"SELECT reply.conversation_id, {day} AS organizer_day "
+                + self._AUTOMATIC_ORGANIZER_SOURCE + f"""
+                AND ({day}=? OR (? AND {day}<?))
+                GROUP BY reply.conversation_id, organizer_day
+                ORDER BY (organizer_day=?) DESC, organizer_day, MIN(source.id)
+                """, (yesterday, backlog, yesterday, yesterday),
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def unorganized_memory_interactions(self, conversation_id: str, catchup: bool = False, *, completed_after=None) -> Iterator[dict]:
+    def unorganized_memory_interactions(self, conversation_id: str, catchup: bool = False, *,
+                                        completed_after=None, organizer_day=None, through_id=None) -> Iterator[dict]:
         self.initialize()
+        day = self._ORGANIZER_DAY
         with self._database() as db:
             replies = db.execute(
-                "SELECT reply.*, c.completed_at AS organizer_completed_at, c.space AS organizer_space "
-                + self._UNORGANIZED_INTERACTIONS
-                + (" AND EXISTS" if catchup else " AND NOT EXISTS")
-                + " (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)"
-                + " AND reply.conversation_id=? AND (? IS NULL OR julianday(c.completed_at)>julianday(?))"
-                + " ORDER BY c.completed_at, reply.id",
-                (conversation_id, completed_after, completed_after),
+                f"SELECT reply.*, c.completed_at AS organizer_completed_at, c.space AS organizer_space, {day} AS organizer_day "
+                + (self._UNORGANIZED_INTERACTIONS + """
+                    AND EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)
+                """ if catchup else self._ORDINARY_ORGANIZER_SOURCE)
+                + f""" AND reply.conversation_id=? AND (? IS NULL OR julianday(c.completed_at)>julianday(?))
+                    AND (? IS NULL OR {day}=?) AND (? IS NULL OR reply.id<=?)
+                    ORDER BY """ + ("c.completed_at, reply.id" if catchup else f"{day}, julianday(source.created_at), source.id, reply.id"),
+                (conversation_id, completed_after, completed_after, organizer_day, organizer_day, through_id, through_id),
             )
             for row in replies:
                 source = db.execute("SELECT * FROM messages WHERE id=?", (row["reply_to_message_id"],)).fetchone()
@@ -2913,11 +2949,6 @@ class ChatStorage:
             """).fetchall()
             return [dict(row) for row in rows]
 
-    _MEMORY_ORGANIZER_AUTOMATIC_RUN = """
-        SELECT 1 FROM memory_organizer_runs
-        WHERE trigger_kind IN ('tokens','idle') AND started_at>=? AND started_at<?
-    """
-
     @staticmethod
     def _memory_organizer_day_bounds(now: datetime) -> tuple[str, str]:
         local = now.astimezone(ZoneInfo("Asia/Shanghai"))
@@ -2927,59 +2958,122 @@ class ChatStorage:
             for boundary in (start, start + timedelta(days=1))
         )
 
-    def memory_organizer_automatic_attempt_used(self) -> bool:
-        self.initialize()
-        bounds = self._memory_organizer_day_bounds(datetime.now(timezone.utc))
-        with self._database() as db:
-            return db.execute(self._MEMORY_ORGANIZER_AUTOMATIC_RUN + " LIMIT 1", bounds).fetchone() is not None
-
-    def start_automatic_memory_organizer_run(self, conversation_id: str) -> dict | None:
+    def start_automatic_memory_organizer_run(self, conversation_id: str, organizer_day: str) -> dict | None:
         self.initialize()
         current = datetime.now(timezone.utc)
         now = current.isoformat().replace("+00:00", "Z")
-        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        lease = (current + _MEMORY_ORGANIZER_RUN_LEASE).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            background = model_calls.background_state_from_db(db)
-            if not background["enabled"]:
+            dates = self._automatic_organizer_dates(db, current)
+            if not dates:
                 return None
-            if background["resumed_at"] and not db.execute(
-                "SELECT 1 " + self._UNORGANIZED_INTERACTIONS
-                + " AND reply.conversation_id=? AND julianday(c.completed_at)>julianday(?) LIMIT 1",
-                (conversation_id, background["resumed_at"]),
-            ).fetchone():
+            yesterday, backlog = dates
+            if organizer_day != yesterday and not (backlog and organizer_day < yesterday):
                 return None
+            day = self._ORGANIZER_DAY
             row = db.execute("""
                 INSERT INTO memory_organizer_runs
-                    (conversation_id, trigger_kind, status, queued_at, started_at, lease_until)
-                SELECT ?, 'tokens', 'running', ?, ?, ?
+                    (conversation_id, trigger_kind, status, queued_at, started_at, lease_until, organizer_day)
+                SELECT ?, ?, 'running', ?, ?, ?, ?
                 WHERE EXISTS (
                     SELECT 1 FROM app_preferences WHERE key='memory_organizer'
                       AND json_type(value, '$.enabled')='true'
                       AND json_type(value, '$.idle_seconds') IS NULL
+                ) AND EXISTS (SELECT 1 """ + self._AUTOMATIC_ORGANIZER_SOURCE + f"""
+                    AND reply.conversation_id=? AND {day}=?
                 )
-                  AND NOT EXISTS (""" + self._MEMORY_ORGANIZER_AUTOMATIC_RUN + """)
-                  AND COALESCE((
-                      SELECT status FROM memory_organizer_runs
-                      WHERE conversation_id=? AND started_at IS NOT NULL
-                        AND trigger_kind NOT IN ('catchup','catchup_manual')
-                      ORDER BY id DESC LIMIT 1
-                  ), '') != 'failed'
                 ON CONFLICT DO NOTHING RETURNING *
-            """, (conversation_id, now, now, lease, *self._memory_organizer_day_bounds(current), conversation_id)).fetchone()
-            return dict(row, completed_after=background["resumed_at"]) if row else None
+            """, (conversation_id, "daily" if organizer_day == yesterday else "daily_backlog",
+                  now, now, lease, organizer_day, conversation_id, organizer_day)).fetchone()
+            return dict(row) if row else None
+
+    def _manual_organizer_state(self, db, conversation_id: str) -> dict:
+        row = db.execute("SELECT value FROM app_preferences WHERE key=?",
+                         (self._ORGANIZER_MANUAL_PREFIX + conversation_id,)).fetchone()
+        if not row:
+            return {}
+        state = json.loads(row[0])
+        failed = db.execute("""
+            SELECT 1 FROM memory_organizer_runs WHERE conversation_id=? AND trigger_kind='manual_series'
+              AND queued_at>=? AND status IN ('failed','cancelled')
+        """, (conversation_id, state.get("resumed_at", state["started_at"]))).fetchone()
+        return {**state, "active": state["active"] and not failed}
+
+    def manual_organizer_state(self, conversation_id: str) -> dict:
+        self.initialize()
+        with self._database() as db:
+            return self._manual_organizer_state(db, conversation_id)
+
+    def set_manual_organizer_series(self, conversation_id: str, active: bool) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self._manual_organizer_state(db, conversation_id)
+            if active:
+                scope = db.execute("SELECT count(*) " + self._ORDINARY_ORGANIZER_SOURCE
+                                   + " AND reply.conversation_id=? AND reply.id<=?",
+                                   (conversation_id, state.get("through_id", 0))).fetchone()[0]
+                now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+                if not scope:
+                    total, last = db.execute("SELECT count(*), max(reply.id) " + self._ORDINARY_ORGANIZER_SOURCE
+                                             + " AND reply.conversation_id=?", (conversation_id,)).fetchone()
+                    if not total:
+                        return
+                    state = {"started_at": now, "through_id": last, "total_turns": total}
+                if not state.get("active"):
+                    state["resumed_at"] = now
+            elif not state:
+                return
+            state["active"] = active
+            db.execute("INSERT INTO app_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (self._ORGANIZER_MANUAL_PREFIX + conversation_id, json.dumps(state)))
+
+    def manual_organizer_conversations(self) -> list[str]:
+        self.initialize()
+        with self._database() as db:
+            prefix = self._ORGANIZER_MANUAL_PREFIX
+            return [row[0][len(prefix):] for row in db.execute("""
+                SELECT key FROM app_preferences WHERE key GLOB ? AND json_extract(value,'$.active')
+                ORDER BY json_extract(value,'$.started_at')
+            """, (prefix + "*",))]
+
+    def claim_manual_organizer_series(self, conversation_id: str) -> dict | None:
+        self.initialize()
+        current = datetime.now(timezone.utc)
+        now = current.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        lease = (current + _MEMORY_ORGANIZER_RUN_LEASE).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self._manual_organizer_state(db, conversation_id)
+            if not state.get("active"):
+                return None
+            day = db.execute(f"SELECT min({self._ORGANIZER_DAY}) " + self._ORDINARY_ORGANIZER_SOURCE
+                             + " AND reply.conversation_id=? AND reply.id<=?",
+                             (conversation_id, state["through_id"])).fetchone()[0]
+            if not day:
+                return None
+            row = db.execute("""
+                INSERT INTO memory_organizer_runs
+                    (conversation_id, trigger_kind, status, queued_at, started_at, lease_until, organizer_day)
+                VALUES (?, 'manual_series', 'running', ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING RETURNING *
+            """, (conversation_id, now, now, lease, day)).fetchone()
+            return dict(row, through_id=state["through_id"]) if row else None
 
     def claim_memory_organizer_run(self, run_id: int) -> dict | None:
         self.initialize()
         current = datetime.now(timezone.utc)
         now = current.isoformat().replace("+00:00", "Z")
-        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        lease = (current + _MEMORY_ORGANIZER_RUN_LEASE).isoformat().replace("+00:00", "Z")
+        catchup_lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             row = db.execute("""
-                UPDATE memory_organizer_runs SET status='running', started_at=?, lease_until=?
+                UPDATE memory_organizer_runs SET status='running', started_at=?,
+                    lease_until=CASE WHEN trigger_kind='catchup_manual' THEN ? ELSE ? END
                 WHERE id=? AND status='queued' AND started_at IS NULL
                   AND trigger_kind IN ('manual_requested','catchup_manual') RETURNING *
-            """, (now, lease, run_id)).fetchone()
+            """, (now, catchup_lease, lease, run_id)).fetchone()
             return dict(row) if row else None
 
     def memory_organizer_runs(self, conversation_id: str) -> list[dict]:

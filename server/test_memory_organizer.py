@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from server.memory_organizer import MemoryOrganizer, organizer_settings, DEFAULT_ORGANIZER_RULES, _PREVIOUS_DEFAULT_ORGANIZER_RULES
+from server.memory_organizer import OrganizerPlanError, MemoryOrganizer, organizer_settings, DEFAULT_ORGANIZER_RULES, _PREVIOUS_DEFAULT_ORGANIZER_RULES
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
 
@@ -19,11 +19,11 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.storage = ChatStorage(Path(directory.name) / "home.db")
         self.continuity = SpaceContinuity(self.storage, None)
 
-    def exchange(self, text="今天我们到北岸灯塔，看到了一扇蓝门。", conversation_id="main"):
-        user = self.storage.save_message(conversation_id, "sienna", "codex", "user", text, [])
+    def exchange(self, text="今天我们到北岸灯塔，看到了一扇蓝门。", conversation_id="main", *, at=None):
+        user = self.storage.save_message(conversation_id, "sienna", "codex", "user", text, [], created_at=at)
         reply = self.storage.save_message(
             conversation_id, "lucien", "codex", "assistant", "蓝门是一块带窗的木板。",
-            [], reply_to_message_id=user["id"], reply_status="succeeded",
+            [], reply_to_message_id=user["id"], reply_status="succeeded", created_at=at,
         )
         self.continuity.record_interaction(conversation_id, user["id"], reply["id"])
         return user, reply
@@ -298,6 +298,47 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(self.continuity.read_memory_sources(records[0]["id"])[0]["message_id"], user["id"])
 
+    def test_json_actions_explain_invalid_source_ids(self):
+        evidence = [[{"id": 5, "text": "原始消息"}]]
+        base = {"action": "core_write", "content": "私人整理正文", "reason": "long-term"}
+        for fields, reason in (
+            ({}, "缺少必填字段"),
+            ({"source_ids": None}, "必须是数组"),
+            ({"source_ids": []}, "至少需要一个原始消息编号"),
+            ({"source_ids": [5] * 25}, "超过 24 个编号"),
+            ({"source_ids": [True, "私人字段"]}, "包含非整数编号"),
+            ({"source_ids": [5, 999, 999]}, "不属于本批可验证证据的消息编号 999"),
+        ):
+            with self.subTest(reason=reason):
+                payload = {"actions": [{**base, "source_ids": [5]}, {**base, **fields}]}
+                with self.assertRaises(OrganizerPlanError) as failure:
+                    MemoryOrganizer._validate(json.dumps(payload), evidence, [])
+                error = str(failure.exception)
+                self.assertIn("第 2 项（core_write）的 source_ids", error)
+                self.assertIn(reason, error)
+                self.assertNotIn("私人", error)
+
+    async def test_invalid_json_action_records_only_source_diagnostics(self):
+        user, _ = self.exchange()
+        generate = AsyncMock(return_value=json.dumps({"actions": [{
+            "action": "core_write", "content": "私人整理正文", "reason": "私人原因",
+            "source_ids": [user["id"], "私人字段", 999],
+        }]}))
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_manual_memory_organizer_run("main")
+        await organizer.run_next()
+        generate.assert_awaited_once()
+        prompt = generate.await_args.args[0]
+        self.assertIn("旧记忆的 id 用于 memory_id、merge_id 或 ordinary_id", prompt)
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["processed_count"], 0)
+        self.assertIn("第 1 项（core_write）的 source_ids", run["error"])
+        self.assertIn("包含非整数编号", run["error"])
+        self.assertIn("消息编号 999", run["error"])
+        self.assertNotIn("私人", run["error"])
+        self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
+
     async def test_invalid_tags_report_fields_without_exposing_model_text(self):
         self.exchange()
 
@@ -326,6 +367,49 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
                 run = self.storage.memory_organizer_runs("main")[0]
                 self.assertEqual(run["status"], "failed")
                 self.assertIn(detail, run["error"])
+                self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
+
+    async def test_codex_organizer_uses_completed_message_instead_of_incomplete_deltas(self):
+        from server.codex_app_server import CodexAppServerEvent
+        from server.main import _generate_memory_plan
+
+        user, _ = self.exchange()
+        record = json.dumps({"body": "北岸灯塔有一扇蓝门。", "mood": "calm", "source_ids": [user["id"]]})
+        final = f'<memory>{record}</memory>\n{{"actions":[]}}'
+
+        async def events(*args, **kwargs):
+            yield CodexAppServerEvent("text_delta", text='<memory>{"body":"旧文本"}')
+            yield CodexAppServerEvent("completed", text=final, final_agent_text=final)
+
+        self.storage.queue_manual_memory_organizer_run("main")
+        organizer = MemoryOrganizer(self.storage, self.continuity, _generate_memory_plan)
+        with patch("server.main._isolated_route", return_value=("codex", "test-model", "")), \
+             patch("server.main.build_policy_command", return_value=["codex"]), \
+             patch("server.main._codex_events", side_effect=events):
+            await organizer.run_next()
+
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["processed_count"], 1)
+        self.assertEqual(run["changed_count"], 1)
+        self.assertEqual(len(self.continuity.search_memories("蓝门")), 1)
+
+    async def test_unclosed_tag_does_not_hide_actions_or_advance_batch(self):
+        user, _ = self.exchange()
+        record = json.dumps({"body": "不会被部分保存", "mood": "calm", "source_ids": [user["id"]]})
+        for output in (
+            f'<memory>{record}</memory><feel>{{"body":"未闭合"}}\n{{"actions":[]}}',
+            f'<memory>{{"body":"未闭合"}}<memory>{record}</memory>',
+        ):
+            with self.subTest(output=output):
+                organizer = MemoryOrganizer(self.storage, self.continuity, AsyncMock(return_value=output))
+                self.storage.queue_manual_memory_organizer_run("main")
+                await organizer.run_next()
+                run = self.storage.memory_organizer_runs("main")[0]
+                self.assertEqual(run["status"], "failed")
+                self.assertIn("记忆标签未闭合", run["error"])
+                self.assertNotIn("不会被部分保存", run["error"])
+                self.assertEqual(run["processed_count"], 0)
+                self.assertEqual(run["changed_count"], 0)
                 self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
     async def test_write_error_rolls_back_records_and_reports_sqlite_cause(self):
@@ -359,92 +443,39 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
                              [record["source_message_id"]])
         self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
-    async def test_token_organizer_uses_original_exchange_and_preserves_summary_settings(self):
-        user, _ = self.exchange()
+    async def test_daily_organizer_uses_shanghai_date_without_token_threshold(self):
+        now = datetime(2026, 12, 27, 1, tzinfo=timezone.utc)
+        self.exchange("上海昨天的消息", at="2026-12-26T15:59:00Z")
+        self.exchange("上海今天的消息", at="2026-12-26T16:00:00Z")
         self.storage.bind_conversation("main", "codex", "codex")
         self.storage.set_summary_additional_prompt("main", "仅用于会话摘要的指令")
         self.storage.set_memory_organizer_instructions("main", "整理专用指令")
-        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
+        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 8000})
         summary = self.storage.get_summary_settings()
-
-        async def generate(prompt, *_):
-            self.assertIn(user["text"], prompt)
-            self.assertIn("整理专用指令", prompt)
-            self.assertIn("日常琐事与重要经历均可记录", prompt)
-            self.assertNotIn("四条书写法则", prompt)
-            self.assertNotIn("普通技术交流无需记录", prompt)
-            self.assertIn("只保存具有长期影响的认知", prompt)
-            self.assertNotIn("仅用于会话摘要的指令", prompt)
-            return '{"actions":[]}'
-
+        generate = AsyncMock(return_value='{"actions":[]}')
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
-        self.assertFalse(await organizer.run_next())
-        self.exchange("蓝门和灯塔。" * 100)
-        self.assertTrue(await organizer.run_next())
+        with patch("server.storage.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertTrue(await organizer.run_next())
+            self.assertFalse(await organizer.run_next())
+        prompt = generate.await_args.args[0]
+        self.assertIn("上海昨天的消息", prompt)
+        self.assertIn("整理专用指令", prompt)
+        self.assertNotIn("上海今天的消息", prompt)
+        self.assertNotIn("仅用于会话摘要的指令", prompt)
         run = self.storage.memory_organizer_runs("main")[0]
-        self.assertEqual((run["trigger_kind"], run["status"], run["processed_count"]), ("tokens", "succeeded", 2))
+        self.assertEqual((run["trigger_kind"], run["organizer_day"], run["processed_count"]), ("daily", "2026-12-26", 1))
+        self.assertEqual(organizer.progress("main")["pending_turns"], 1)
         self.assertEqual(self.storage.get_summary_settings(), summary)
-        self.assertEqual(self.storage.get_conversation("main")["summary_additional_prompt"], "仅用于会话摘要的指令")
 
     async def test_manual_mode_reports_progress_without_calling_model(self):
-        self.assertEqual(organizer_settings(self.storage)["trigger_tokens"], 8000)
         self.exchange("蓝门和灯塔。" * 100)
-        self.storage.save_memory_organizer_settings({"trigger_tokens": 128})
-
-        async def generate(*_):
-            self.fail("Manual mode started a model call")
-
+        generate = AsyncMock()
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
         progress = organizer.progress("main")
-        self.assertGreaterEqual(progress["pending_tokens"], 128)
-        self.assertEqual(progress["pending_turns"], 1)
+        self.assertEqual((progress["pending_turns"], progress["pending_days"]), (1, 1))
         self.assertFalse(await organizer.run_next())
-
-    async def test_failed_automatic_batch_requires_manual_retry(self):
-        self.exchange("蓝门和灯塔。" * 100)
-        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
-        calls = []
-
-        async def generate(*_):
-            calls.append(1)
-            if len(calls) == 1:
-                raise RuntimeError("Provider unavailable")
-            return '{"actions":[]}'
-
-        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
-        self.assertTrue(await organizer.run_next())
-        self.exchange("新一轮对话。" * 100)
-        self.assertFalse(await organizer.run_next())
-        self.assertEqual(organizer.progress("main")["pending_turns"], 2)
-        self.storage.queue_manual_memory_organizer_run("main")
-        self.assertTrue(await organizer.run_next())
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(organizer.progress("main")["pending_turns"], 0)
-
-    async def test_failed_automatic_attempt_spends_global_daily_quota_across_restart(self):
-        for conversation in ("main", "second", "third"):
-            self.exchange("蓝门和灯塔。" * 100, conversation)
-        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
-        calls = []
-
-        async def generate(_prompt, conversation, _settings):
-            calls.append(conversation)
-            if conversation == "main":
-                raise RuntimeError("Provider unavailable")
-            return '{"actions":[]}'
-
-        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
-        self.assertTrue(await organizer.run_next())
-        reopened = ChatStorage(self.storage.path)
-        organizer = MemoryOrganizer(reopened, SpaceContinuity(reopened, None), generate)
-        self.assertFalse(await organizer.run_next())
-        reopened.queue_manual_memory_organizer_run("second")
-        self.assertTrue(await organizer.run_next())
-        self.assertFalse(await organizer.run_next())
-        with patch("server.storage.datetime", wraps=datetime) as clock:
-            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=1)
-            self.assertTrue(await organizer.run_next())
-        self.assertEqual(calls, ["main", "second", "third"])
+        generate.assert_not_awaited()
 
     async def test_legacy_queue_cannot_issue_model_calls(self):
         self.storage.save_memory_organizer_settings({"enabled": True})
@@ -467,50 +498,103 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.storage.memory_organizer_runs(trigger)[0]["status"], "cancelled")
             self.assertEqual(organizer.progress(trigger)["pending_turns"], 1)
 
-    async def test_automatic_start_enforces_global_quota_across_workers(self):
-        self.assertIsNone(self.storage.start_automatic_memory_organizer_run("main"))
+    async def test_automatic_claim_is_global_across_workers(self):
+        now = datetime(2026, 12, 27, 1, tzinfo=timezone.utc)
+        for conversation in ("main", "second"):
+            self.exchange(conversation_id=conversation, at="2026-12-26T01:00:00Z")
         self.storage.save_memory_organizer_settings({"enabled": True})
         reopened = ChatStorage(self.storage.path)
-        results = await asyncio.gather(
-            asyncio.to_thread(self.storage.start_automatic_memory_organizer_run, "main"),
-            asyncio.to_thread(reopened.start_automatic_memory_organizer_run, "second"),
-        )
+        with patch("server.storage.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            results = await asyncio.gather(
+                asyncio.to_thread(self.storage.start_automatic_memory_organizer_run, "main", "2026-12-26"),
+                asyncio.to_thread(reopened.start_automatic_memory_organizer_run, "second", "2026-12-26"),
+            )
         self.assertEqual(sum(run is not None for run in results), 1)
 
-    async def test_expired_automatic_claim_remains_failed_after_the_quota_resets(self):
-        self.exchange("蓝门和灯塔。" * 100)
-        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
-        run = self.storage.start_automatic_memory_organizer_run("main")
-        self.assertIsNotNone(run)
-
-        async def generate(*_):
-            self.fail("An interrupted automatic batch was retried")
-
-        reopened = ChatStorage(self.storage.path)
-        organizer = MemoryOrganizer(reopened, SpaceContinuity(reopened, None), generate)
+    async def test_automatic_backlog_is_oldest_first_and_limited_to_one_batch_each_day(self):
+        now = datetime(2026, 12, 27, 1, tzinfo=timezone.utc)
+        for day in (24, 22, 23):
+            self.exchange(at=f"2026-12-{day}T01:00:00Z")
+        self.storage.save_memory_organizer_settings({"enabled": True})
+        organizer = MemoryOrganizer(self.storage, self.continuity, AsyncMock(return_value='{"actions":[]}'))
         with patch("server.storage.datetime", wraps=datetime) as clock:
-            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=1)
+            clock.now.return_value = now
+            self.assertTrue(await organizer.run_next())
+            clock.now.return_value = now + timedelta(minutes=6)
             self.assertFalse(await organizer.run_next())
-        self.assertEqual(reopened.memory_organizer_runs("main")[0]["status"], "failed")
-        self.assertEqual(organizer.progress("main")["pending_turns"], 1)
+            clock.now.return_value = now + timedelta(days=1)
+            self.assertTrue(await organizer.run_next())
+        runs = self.storage.memory_organizer_runs("main")
+        self.assertEqual([(r["trigger_kind"], r["organizer_day"]) for r in runs],
+                         [("daily_backlog", "2026-12-23"), ("daily_backlog", "2026-12-22")])
 
-    async def test_automatic_batch_does_not_drain_backlog_without_new_interaction(self):
-        for _ in range(25):
-            self.exchange("蓝门和灯塔。" * 30)
-        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
+    async def test_manual_series_keeps_whole_days_and_pauses_after_running_batch(self):
+        for i in range(26):
+            self.exchange(str(i), at="2026-12-24T03:00:00Z")
+        self.exchange(at="2026-12-25T03:00:00Z")
+        self.storage.set_manual_organizer_series("main", True)
 
         async def generate(*_):
+            self.storage.set_manual_organizer_series("main", False)
             return '{"actions":[]}'
 
+        organizer = MemoryOrganizer(self.storage, self.continuity, AsyncMock(side_effect=generate))
+        self.assertTrue(await organizer.run_next())
+        self.assertFalse(await organizer.run_next())
+        progress = organizer.progress("main")
+        self.assertEqual((progress["manual_total_turns"], progress["manual_remaining_turns"]), (27, 1))
+        self.assertFalse(progress["manual_active"])
+        self.storage.set_manual_organizer_series("main", True)
+        self.assertTrue(await organizer.run_next())
+        self.assertFalse(await organizer.run_next())
+        runs = self.storage.memory_organizer_runs("main")
+        self.assertEqual([(r["organizer_day"], r["processed_count"]) for r in runs],
+                         [("2026-12-25", 1), ("2026-12-24", 26)])
+
+    async def test_capacity_splits_same_day_and_failure_requires_explicit_continue(self):
+        for _ in range(2):
+            self.exchange("长" * 4500, at="2026-12-24T03:00:00Z")
+        self.storage.set_manual_organizer_series("main", True)
+        generate = AsyncMock(side_effect=['{"actions":[]}', RuntimeError("quota"), '{"actions":[]}'])
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
         self.assertTrue(await organizer.run_next())
-        self.assertGreaterEqual(organizer.progress("main")["pending_tokens"], 128)
+        self.assertTrue(await organizer.run_next())
         self.assertFalse(await organizer.run_next())
-        self.exchange("新消息")
-        self.assertFalse(await organizer.run_next())
+        progress = organizer.progress("main")
+        self.assertFalse(progress["manual_active"])
+        self.assertEqual((progress["manual_total_turns"], progress["manual_remaining_turns"]), (2, 1))
+        self.storage.set_manual_organizer_series("main", True)
+        self.assertTrue(await organizer.run_next())
+        self.assertEqual(organizer.progress("main")["pending_turns"], 0)
+
+    async def test_failed_automatic_date_is_not_retried_as_backlog(self):
+        now = datetime(2026, 12, 27, 1, tzinfo=timezone.utc)
+        self.exchange(at="2026-12-26T01:00:00Z")
+        self.storage.save_memory_organizer_settings({"enabled": True})
+        generate = AsyncMock(side_effect=RuntimeError("Provider unavailable"))
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
         with patch("server.storage.datetime", wraps=datetime) as clock:
-            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=1)
+            clock.now.return_value = now
             self.assertTrue(await organizer.run_next())
+            clock.now.return_value = now + timedelta(days=1)
+            self.assertFalse(await organizer.run_next())
+        generate.assert_awaited_once()
+        self.assertEqual(organizer.progress("main")["pending_turns"], 1)
+
+    async def test_manual_pause_does_not_disable_yesterday_automatic_run(self):
+        now = datetime(2026, 12, 27, 1, tzinfo=timezone.utc)
+        self.exchange(at="2026-12-25T01:00:00Z")
+        self.exchange(at="2026-12-26T01:00:00Z")
+        self.storage.set_manual_organizer_series("main", True)
+        self.storage.set_manual_organizer_series("main", False)
+        self.storage.save_memory_organizer_settings({"enabled": True})
+        organizer = MemoryOrganizer(self.storage, self.continuity, AsyncMock(return_value='{"actions":[]}'))
+        with patch("server.storage.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertTrue(await organizer.run_next())
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["trigger_kind"], "daily")
+        self.assertFalse(organizer.progress("main")["manual_active"])
 
 
 class HistoricalCatchupTest(unittest.IsolatedAsyncioTestCase):
