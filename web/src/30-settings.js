@@ -163,7 +163,7 @@ function activeChatModel() {
     model: profile?.model || "",
     display_name: profile?.display_name || profile?.model || (providerId === "claude_code_cli" ? "Claude Code 默认" : "模型默认"),
     provider_label: route?.[1] || providerId,
-    reasoning_effort: "",
+    reasoning_effort: providerId === "siwc" ? profile?.reasoning_effort || profile?.default_reasoning_effort || "" : "",
   };
 }
 
@@ -183,8 +183,27 @@ function modelConnectionLabel(config, profile) {
 
 const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
 
+function siwcModelLabel(profile) {
+  const status = [];
+  if (profile.visibility === "hide") status.push("服务端隐藏");
+  if (profile.supported_in_api === false) status.push("目录标记不支持 API");
+  else if (profile.supported_in_api !== true) status.push("API 支持未声明");
+  return [profile.display_name || profile.model, ...status].join(" · ");
+}
+
+function siwcModelOptions(profiles) {
+  return [false, true].flatMap(hidden => {
+    const items = profiles.filter(profile => (profile.visibility === "hide") === hidden);
+    if (!items.length) return [];
+    const group = document.createElement("optgroup");
+    group.label = hidden ? "服务端隐藏模型" : "服务端模型目录";
+    group.append(...items.map(profile => new Option(siwcModelLabel(profile), profile.id)));
+    return [group];
+  });
+}
+
 function availableChatModels(purpose = "chat") {
-  // A configured hidden model can be reselected; the catalog's ordinary discovery list stays filtered.
+  // Codex retains its existing discovery rules; SIWC uses the full service catalog below.
   const configured = purpose === "chat" ? [
     chatModelSettings.resolved_model, chatModelSettings.default_model,
     ...Object.keys(chatModelSettings.reasoning_efforts || {}),
@@ -216,7 +235,8 @@ function availableChatModels(purpose = "chat") {
         provider_id: config.provider_id,
         profile_id: profile.id,
         model: profile.model,
-        display_name: profile.display_name || profile.model,
+        display_name: config.provider_id === "siwc" ? siwcModelLabel(profile) : profile.display_name || profile.model,
+        ...(config.provider_id === "siwc" ? {visibility: profile.visibility, supported_in_api: profile.supported_in_api} : {}),
         purpose: profile.purpose,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
         connection_label: modelConnectionLabel(config, profile),
@@ -306,12 +326,13 @@ function renderModelSheet(filter = "") {
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const groups = new Map();
   for (const item of items) {
-    const key = item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id;
-    if (!groups.has(key)) groups.set(key, {label: item.connection_label || item.provider_label, items: []});
+    const hidden = item.provider_id === "siwc" && item.visibility === "hide";
+    const key = (item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id) + (hidden ? ":hidden" : "");
+    if (!groups.has(key)) groups.set(key, {label: (item.connection_label || item.provider_label) + (hidden ? " · 服务端隐藏" : ""), items: []});
     groups.get(key).items.push(item);
   }
   if (!groups.has(modelProviderFilter)) modelProviderFilter = "";
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : active.provider_id === "siwc" ? activeExternalProfile("siwc") : null;
   const efforts = capability?.supported_reasoning_efforts || [];
   const signature = JSON.stringify([query, active, items, efforts, modelProviderFilter]);
   if (signature === modelSheetSignature) return;
@@ -372,6 +393,7 @@ function renderModelSheet(filter = "") {
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
+      : active.provider_id === "siwc" ? "服务端目录未声明该模型的思考档位，将使用服务端默认值。"
       : "这个 Provider 暂未接入可验证的思考强度，保持模型默认。";
     const button = document.createElement("button");
     button.type = "button";
@@ -381,7 +403,9 @@ function renderModelSheet(filter = "") {
     reasoning.replaceChildren(button);
     return;
   }
-  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
+  hint.textContent = active.provider_id === "siwc"
+    ? `仅显示目录为 ${active.display_name} 声明的档位，下一轮生效；实际调用权限以服务端返回为准。`
+    : `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
   reasoning.replaceChildren(...efforts.map(effort => {
     const button = document.createElement("button");
     button.type = "button";
@@ -444,17 +468,22 @@ async function selectChatModel(item, button) {
 async function saveReasoningEffort(effort, button) {
   if (modelSwitchPending) return;
   modelSwitchPending = true;
-  const previous = chatModelSettings.reasoning_effort;
+  const active = activeChatModel();
+  const previous = active.provider_id === "siwc" ? active.reasoning_effort : chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
-    const response = await fetch(`${API}/app/settings/chat-model`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reasoning_effort: effort }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "思考强度保存失败");
-    chatModelSettings = result.chat_model;
+    if (active.provider_id === "siwc") {
+      await siwcRequest("/reasoning", "PUT", {model: active.model, effort});
+    } else {
+      const response = await fetch(`${API}/app/settings/chat-model`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reasoning_effort: effort }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "思考强度保存失败");
+      chatModelSettings = result.chat_model;
+    }
     updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
     // Selection only changes after the server confirms it; the library watcher has a short window.
@@ -3008,10 +3037,10 @@ function renderSIWC() {
   if (authorization.status === "connecting" && !siwcPoll) siwcPoll = setTimeout(pollSIWC, 2000);
   const selected = document.querySelector("#settingsProfile").value || config?.active_profile_id || "";
   const profileSelect = document.querySelector("#settingsProfile");
-  profileSelect.replaceChildren(new Option("选择模型", ""), ...(config?.profiles || []).map(p => new Option(p.display_name || p.model, p.id)));
+  profileSelect.replaceChildren(new Option("选择模型", ""), ...siwcModelOptions(config?.profiles || []));
   profileSelect.value = selected;
   const models = document.querySelector("#siwcModel");
-  models.replaceChildren(new Option("选择授权目录中的模型", ""), ...(config?.profiles || []).map(p => new Option(p.display_name || p.model, p.id)));
+  models.replaceChildren(new Option("选择目录中的模型", ""), ...siwcModelOptions(config?.profiles || []));
   models.value = selected;
   const profile = config?.profiles?.find(p => p.id === selected);
   const efforts = document.querySelector("#siwcReasoning");
@@ -3067,6 +3096,6 @@ document.querySelector("#siwcModel").addEventListener("change", event => {
   document.querySelector("#settingsProfile").value = event.target.value;renderSIWC();
 });
 document.querySelector("#siwcReasoning").addEventListener("change", async event => {
-  try {await siwcRequest("/reasoning", "PUT", {model:document.querySelector("#siwcModel").value, effort:event.target.value});} catch(error) {settingsMessage.textContent = error.message;}
+  try {await siwcRequest("/reasoning", "PUT", {model:document.querySelector("#siwcModel").value, effort:event.target.value});updateModelPill();} catch(error) {settingsMessage.textContent = error.message;}
   renderSIWC();
 });

@@ -33,9 +33,12 @@ test('wire shape keeps stable prefix, namespaced tool order and raw reasoning co
   assert.equal(body.store,false);assert.equal(body.stream,true);
   assert.equal(body.previous_response_id,undefined);
 });
-test('model discovery filters hidden and non-API models without inventing effort',async()=>{
+test('model discovery preserves hidden, non-API and future entries with server metadata',async()=>{
   const dir=await fixture();const result=await run(dir,'models');assert.equal(result.code,0);
-  assert.deepEqual(result.events[0].result.map(m=>m.model),['fixture-model']);
+  assert.deepEqual(result.events[0].result.map(m=>m.model),['fixture-model','hidden-model','non-api-model','future-model']);
+  assert.equal(result.events[0].result[1].visibility,'hide');
+  assert.equal(result.events[0].result[2].supported_in_api,false);
+  assert.equal(result.events[0].result[3].supported_in_api,null);
   assert.deepEqual(result.events[0].result[0].supported_reasoning_efforts,['low','high']);
   assert.equal((await stat(join(dir,'models.json'))).mode&0o777,0o600);
   assert.equal((await stat(dir)).mode&0o777,0o700);

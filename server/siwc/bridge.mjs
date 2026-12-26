@@ -76,9 +76,12 @@ async function run() {
       if(!r.ok)throw Object.assign(new Error(),{status:r.status,code:r.status===401?'invalid_token':'model_catalog_failed'});
       const data=await r.json();
       if(!Array.isArray(data.models))throw Object.assign(new Error(),{code:'invalid_model_catalog'});
-      // Only advertised, selectable API models enter Home's model configuration.
-      const models=data.models.filter(m=>m.visibility==='list' && m.supported_in_api===true && typeof m.slug==='string').map(m=>({
+      // Preserve the service catalog; visibility and API support are information,
+      // not a local permission decision. Actual requests remain service-authorized.
+      const models=data.models.filter(m=>typeof m.slug==='string' && m.slug).map(m=>({
         id:m.slug,model:m.slug,display_name:m.display_name || m.slug,input_modalities:m.input_modalities || [],
+        visibility:typeof m.visibility==='string' ? m.visibility : null,
+        supported_in_api:typeof m.supported_in_api==='boolean' ? m.supported_in_api : null,
         supported_reasoning_efforts:(m.supported_reasoning_levels || []).map(r=>r.effort),default_reasoning_effort:m.default_reasoning_level || '',
       }));
       await save('models.json',models);send({result:models});return;

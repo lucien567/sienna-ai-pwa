@@ -30,6 +30,7 @@ globalThis.fetch=async (url,options={}) => {
     {slug:'fixture-model',display_name:'Fixture',visibility:'list',supported_in_api:true,input_modalities:['text','image'],supported_reasoning_levels:[{effort:'low'},{effort:'high'}],default_reasoning_level:'low'},
     {slug:'hidden-model',visibility:'hide',supported_in_api:true},
     {slug:'non-api-model',visibility:'list',supported_in_api:false},
+    {slug:'future-model',visibility:'hide'},
   ]});
   if(address==='https://api.openai.com/v1/responses') {
     if(process.env.SIWC_FIXTURE==='connection-error')throw new TypeError('synthetic network failure',{cause:Object.assign(new Error(),{code:'UND_ERR_CONNECT_TIMEOUT'})});

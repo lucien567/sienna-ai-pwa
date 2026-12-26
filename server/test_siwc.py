@@ -121,6 +121,33 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             self.executor.resolve_route("siwc", "fixture-model", "hidden-model")
         self.assertNotIn("synthetic-secret", self.executor.settings_path.read_text())
 
+    async def test_hidden_model_metadata_and_dynamic_reasoning_reach_the_request(self):
+        path = self.executor.siwc.directory / "models.json"
+        catalog = json.loads(path.read_text())
+        catalog.append({"id": "future-hidden", "model": "future-hidden", "visibility": "hide",
+                        "supported_in_api": False, "supported_reasoning_efforts": ["future-depth"],
+                        "default_reasoning_effort": "future-depth"})
+        path.write_text(json.dumps(catalog))
+        self.executor.save_siwc_reasoning("future-hidden", "future-depth")
+        settings = await self.executor.settings()
+        profile = next(item for item in settings if item["provider_id"] == "siwc")["profiles"][-1]
+        self.assertEqual(profile["visibility"], "hide")
+        self.assertFalse(profile["supported_in_api"])
+        response = {"model": "future-hidden", "choices": [{"finish_reason": "stop", "message": {"content": "Fixture reply."}}],
+                    "usage": {"input_tokens": 14, "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}, "output_tokens": 8}}
+        with patch.object(self.executor.siwc, "run", return_value=response) as run, call_scope("chat", "main"):
+            result = await self.executor.execute(self.job(profile_id="future-hidden", _allow_local_memory=False))
+        self.assertEqual(run.call_args.args[1]["model"], "future-hidden")
+        self.assertEqual(run.call_args.args[1]["reasoning_effort"], "future-depth")
+        self.assertEqual(result["usage"]["cached_input_tokens"], 4)
+        with self.storage._database() as db:
+            recorded = db.execute("SELECT raw_usage,cached_input_tokens,cache_creation_input_tokens FROM model_call_attempts ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(json.loads(recorded["raw_usage"])["input_tokens_details"]["cached_tokens"], 4)
+        self.assertEqual((recorded["cached_input_tokens"], recorded["cache_creation_input_tokens"]), (4, 2))
+        with patch.object(self.executor.siwc, "run", side_effect=SIWCError("permission_denied")):
+            with self.assertRaisesRegex(ProviderError, "permission_denied"):
+                await self.executor.execute(self.job(profile_id="future-hidden", _allow_local_memory=False))
+
     async def test_authenticated_authorization_endpoints_and_task_selection(self):
         from server import main
         from server.test_auth import asgi_request

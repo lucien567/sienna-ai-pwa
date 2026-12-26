@@ -672,7 +672,7 @@ class LocalExecutor:
             return
         if provider == "siwc":
             if expected != "llm" or not any(item["model"] == model for item in self.siwc.catalog()):
-                raise ProviderError("该模型不在当前 SIWC 可用目录中，请刷新模型列表")
+                raise ProviderError("该模型不在当前 SIWC 目录中，请刷新模型列表")
             return
         selected = config
         if model != config.get("model"):
@@ -965,7 +965,7 @@ class LocalExecutor:
                         "protocol": _protocol(provider, item),
                         "provider_group": _provider_group(item),
                         "api_key_configured": bool(item.get("api_key")),
-                        **({key: item.get(key) for key in ("supported_reasoning_efforts", "default_reasoning_effort", "reasoning_effort")} if provider == "siwc" else {}),
+                        **({key: item.get(key) for key in ("supported_reasoning_efforts", "default_reasoning_effort", "reasoning_effort", "visibility", "supported_in_api")} if provider == "siwc" else {}),
                         "vision_enabled": item.get("vision_enabled") is True,
                         "stream_enabled": item.get("stream_enabled") is True,
                         **({"prefix_cache_enabled": item.get("prefix_cache_enabled", True)} if _protocol(provider, item) == "anthropic_compatible" or "prefix_cache_enabled" in item else {}),
