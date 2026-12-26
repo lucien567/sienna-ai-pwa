@@ -50,7 +50,10 @@ test("show channel limitations and load or edit a skill only on demand", async (
     status: "conditional", channels: ["codex"], skill: "memory_lookup", tools: ["home_execute_capability"],
   };
   const data = {
-    capabilities: [cap], channels: { codex: "ready", claude_code_cli: "ready" },
+    capabilities: [cap, { id: "web_search", name: "联网搜索", description: "按需搜索", kind: "provider_native",
+      status: "available", channels: ["codex", "claude_code_cli"],
+      channel_states: { codex: "available", claude_code_cli: "unverified" }, tools: [] }],
+    channels: { codex: "ready", claude_code_cli: "ready" },
     tools: [{ name: "home_execute_capability", scope: "chat", description: "执行", channels: ["codex"], inputSchema: { type: "object" } }],
     skills: [{ id: cap.id, name: cap.name, description: cap.description, editable_note: true }],
   };
@@ -71,6 +74,8 @@ test("show channel limitations and load or edit a skill only on demand", async (
   vm.runInContext(source, context);
   await context.loadCapabilityCenter();
   assert.ok(find(list, item => item.textContent === "当前通道不支持"));
+  assert.ok(find(list, item => item.textContent === "联网搜索"));
+  assert.ok(find(list, item => item.textContent === "Claude CLI · 未确认支持"));
   assert.equal(calls.length, 1);
   tabs[1].onclick();
   assert.equal(nodes["#capabilityInputEntry"].hidden, true);

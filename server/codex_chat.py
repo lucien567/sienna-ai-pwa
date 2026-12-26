@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+import tomllib
 from contextlib import aclosing
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
@@ -37,8 +38,27 @@ _MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
+def codex_web_search_supported() -> bool:
+    """Only advertise the hosted search tool on the official Codex route."""
+    try:
+        config = tomllib.loads((_CHAT_HOME / "config.toml").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        config = {}
+    except (OSError, ValueError):
+        return False
+    profiles = config.get("profiles", {})
+    profile = profiles.get(config.get("profile"), {}) if isinstance(profiles, dict) else {}
+    if not isinstance(profile, dict):
+        return False
+    provider = profile.get("model_provider", config.get("model_provider", "openai"))
+    base_url = profile.get("openai_base_url", config.get("openai_base_url") or os.environ.get("OPENAI_BASE_URL"))
+    return provider == "openai" and (not base_url or (
+        isinstance(base_url, str) and base_url.rstrip("/") in ("https://api.openai.com", "https://api.openai.com/v1")
+    ))
+
+
 def build_codex_command(
-    personalization: str = "", *, native_memory: bool = False, persisted_chat: bool = False,
+    personalization: str = "", *, native_memory: bool = False, persisted_chat: bool = False, web_search: bool = False,
 ) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
@@ -57,7 +77,7 @@ def build_codex_command(
         "features.goals=false",
         "features.plugins=false",
         "features.apps=false",
-        'web_search="disabled"',
+        'web_search="live"' if web_search and codex_web_search_supported() else 'web_search="disabled"',
         "include_apps_instructions=false",
         "include_permissions_instructions=false",
         "include_collaboration_mode_instructions=false",
@@ -71,7 +91,7 @@ def build_codex_command(
 
 
 def build_policy_command(
-    policy: str, *, disable_mcp: bool = True, bounded_connection_retries: bool = False,
+    policy: str, *, disable_mcp: bool = True, bounded_connection_retries: bool = False, web_search: bool = False,
 ) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
@@ -86,7 +106,7 @@ def build_policy_command(
         "features.goals=false",
         "features.plugins=false",
         "features.apps=false",
-        'web_search="disabled"',
+        'web_search="live"' if web_search and codex_web_search_supported() else 'web_search="disabled"',
         "include_apps_instructions=false",
         "include_permissions_instructions=false",
         "include_collaboration_mode_instructions=false",
@@ -192,7 +212,7 @@ def _codex_events(
     personalization: str = "",
     *,
     space_continuity=None,
-    current_message_id: int | None = None, hook_context=None, chat=None,
+    current_message_id: int | None = None, hook_context=None, chat=None, web_search: bool = False,
 ):
     native_tools = {}
     if space_continuity is not None:
@@ -217,9 +237,10 @@ def _codex_events(
 
         native_tools = {"dynamic_tools": chat_tools(space_continuity), "call_dynamic_tool": call}
         if command is None:
-            command = build_codex_command(personalization, native_memory=True, persisted_chat=chat is not None)
+            command = build_codex_command(personalization, native_memory=True, persisted_chat=chat is not None,
+                                          web_search=web_search)
     events = stream_codex_app_server(
-        command or build_codex_command(personalization),
+        command or build_codex_command(personalization, web_search=web_search),
         env=build_chat_environment(),
         cwd=str(_PROJECT_ROOT),
         model=model or _MODEL,
@@ -448,7 +469,7 @@ async def stream_chat_events(
     personalization: str = "",
     *,
     space_continuity=None,
-    current_message_id: int | None = None, chat=None,
+    current_message_id: int | None = None, chat=None, web_search: bool = False,
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
@@ -460,6 +481,8 @@ async def stream_chat_events(
             options["current_message_id"] = current_message_id
         if chat:
             options["chat"] = chat
+        if web_search:
+            options["web_search"] = True
         events = _codex_events(message, image_paths, **options)
         async with aclosing(events):
             async for event in events:

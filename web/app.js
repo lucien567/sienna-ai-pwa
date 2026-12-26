@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "4187709747703877625";
-import { createSummaryUi } from "./summary-ui.js?v=4187709747703877625";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4187709747703877625";
-import { renderMarkdown } from "./markdown.js?v=4187709747703877625";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=4187709747703877625";
-import { createReadingRoom } from "./reading.js?v=4187709747703877625";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4187709747703877625";
-import { createVoiceSettings } from "./voice-settings.js?v=4187709747703877625";
-import { installSelectSheet } from "./select-sheet.js?v=4187709747703877625";
+const FRONTEND_BUILD = "3038179656129702144";
+import { createSummaryUi } from "./summary-ui.js?v=3038179656129702144";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3038179656129702144";
+import { renderMarkdown } from "./markdown.js?v=3038179656129702144";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=3038179656129702144";
+import { createReadingRoom } from "./reading.js?v=3038179656129702144";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3038179656129702144";
+import { createVoiceSettings } from "./voice-settings.js?v=3038179656129702144";
+import { installSelectSheet } from "./select-sheet.js?v=3038179656129702144";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=4187709747703877625";
+import { createMindUI } from "./mind-ui.js?v=3038179656129702144";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5783,6 +5783,7 @@ const capabilityKindLabels = {
 const capabilityStatusLabels = {
   available: "可用", ready: "就绪", configured: "已配置", conditional: "依本轮条件",
   disabled: "已关闭", manual: "手动可用", paused: "后台暂停", unavailable: "不可用", unsupported: "当前通道不支持",
+  unverified: "未确认支持",
 };
 const capabilityChannelLabels = {
   codex: "Codex", openai_compatible: "OpenAI 兼容", anthropic_compatible: "Anthropic 兼容",
@@ -5802,10 +5803,10 @@ function capabilityBadge(text, kind = "") {
   return badge;
 }
 
-function capabilityChannels(channels = []) {
+function capabilityChannels(channels = [], channelStates = capabilityData?.channels) {
   const row = capabilityElement("div", "capability-channels");
   for (const channel of channels) {
-    const status = capabilityData?.channels?.[channel] || "unavailable";
+    const status = channelStates?.[channel] || "unavailable";
     row.append(capabilityBadge(`${capabilityChannelLabels[channel] || channel} · ${capabilityStatusLabels[status] || status}`, status));
   }
   return row;
@@ -5861,7 +5862,7 @@ function showCapabilityTab(tab, skill = "") {
 function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
-  body.append(capabilityChannels(item.channels));
+  body.append(capabilityChannels(item.channels, item.channel_states));
   if (item.id === "visual_works") {
     capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
     capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");
@@ -5870,10 +5871,11 @@ function renderCapabilityCard(item) {
   capabilityField(body, "执行入口", item.entry);
   capabilityField(body, "结果反馈", item.feedback);
   capabilityField(body, "关联工具", item.tools?.join(" · "));
+  if (item.kind === "provider_native") capabilityField(body, "使用范围", item.guide);
   const actions = capabilityElement("div", "capability-actions");
-  actions.append(capabilityAction("查看技能说明", () => showCapabilityTab("skills", item.skill)));
+  if (item.skill) actions.append(capabilityAction("查看技能说明", () => showCapabilityTab("skills", item.skill)));
   if (item.settings) actions.append(capabilityAction("相关配置", () => openCapabilitySettings(item.settings)));
-  body.append(actions);
+  if (item.skill || item.settings) body.append(actions);
   return card;
 }
 
@@ -5981,7 +5983,11 @@ function renderCapabilityCenter(selected = "") {
     const groups = capabilityTab === "tools" ? capabilityToolGroups : capabilityTab === "skills" ? capabilitySkillGroups
       : ["native", "extension", "protocol", "automatic", "user"].map(id => [id, capabilityKindLabels[id], ""]);
     for (const [id, name, description] of groups) {
-      const members = items.filter(item => (capabilityTab === "tools" ? item.scope : capabilityTab === "skills" ? capabilitySkillGroup(item.id) : item.kind) === id);
+      const members = items.filter(item => {
+        const group = capabilityTab === "tools" ? item.scope : capabilityTab === "skills" ? capabilitySkillGroup(item.id)
+          : item.kind === "provider_native" ? "native" : item.kind;
+        return group === id;
+      });
       if (!members.length) continue;
       const { card, body } = capabilityCard(name, "", description);
       card.classList.add("capability-group");

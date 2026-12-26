@@ -35,7 +35,9 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reading_mcp", compact_directory())
         catalog = center_catalog(self.continuity, {"voice": "disabled"})
         self.assertEqual(next(c for c in catalog["capabilities"] if c["id"] == "voice")["status"], "disabled")
-        self.assertEqual({item["id"] for item in catalog["skills"]}, set(BY_ID))
+        self.assertEqual({item["id"] for item in catalog["skills"]}, set(BY_ID) - {"web_search"})
+        self.assertNotIn("web_search", compact_directory())
+        self.assertNotIn("skill", next(item for item in catalog["capabilities"] if item["id"] == "web_search"))
         self.assertEqual(len([item for item in catalog["tools"] if item["scope"] == "reading_mcp"]), 7)
         self.assertEqual(len([item for item in catalog["tools"] if item["scope"] == "workroom"]), 2)
 
@@ -150,8 +152,10 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "storage", self.storage),
             patch.object(main, "space_continuity", self.continuity),
             patch.object(main, "codex_cli_status", AsyncMock(return_value="ready")),
+            patch.object(main, "codex_web_search_supported", return_value=True),
             patch.object(main.local_executor, "claude_cli_status", AsyncMock(return_value="unavailable")),
             patch.object(main.local_executor, "available_providers", AsyncMock(return_value={"openai_compatible"})),
+            patch.object(main.local_executor, "has_native_web_search", side_effect=lambda provider: provider == "openai_compatible"),
             patch.object(main.action_service, "settings", return_value={
                 "enabled": True, "other_actions_enabled": True, "proactive_enabled": False,
             }),
@@ -162,6 +166,11 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             center = await asgi_request(main.app, "GET", root, headers)
             self.assertEqual(center.status_code, 200)
             self.assertEqual(center.json()["channels"]["claude_code_cli"], "unavailable")
+            search = next(c for c in center.json()["capabilities"] if c["id"] == "web_search")
+            self.assertEqual(search["channel_states"]["codex"], "available")
+            self.assertEqual(search["channel_states"]["openai_compatible"], "conditional")
+            self.assertEqual(search["channel_states"]["claude_code_cli"], "unavailable")
+            self.assertEqual((await asgi_request(main.app, "GET", root + "/skills/web_search", headers)).status_code, 404)
             self.assertEqual(next(c for c in center.json()["capabilities"] if c["id"] == "dreams")["status"], "disabled")
             path = root + "/skills/memory_lookup"
             self.assertEqual((await asgi_request(main.app, "PUT", path, body=b'{"note":"test"}')).status_code, 401)

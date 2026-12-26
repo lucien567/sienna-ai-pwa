@@ -41,6 +41,7 @@ from server.codex_chat import (
     codex_cli_status,
     codex_rate_limits,
     codex_route,
+    codex_web_search_supported,
     list_codex_model_capabilities,
     list_codex_models,
     resolve_codex_reasoning_effort,
@@ -634,6 +635,7 @@ async def _generate_isolated_text(
         async for event in _codex_events(
             prompt, command=build_policy_command(
                 policy, disable_mcp=True, bounded_connection_retries=bool(current_call.get() and current_call.get().automatic) or action_observer is not None,
+                web_search=bool(hook_context and not hook_context.appointment),
             ), model=selected,
             **({"space_continuity": options["continuity"], "hook_context": hook_context} if hook_context else {}),
         ):
@@ -809,6 +811,8 @@ async def collect_codex_reply(
             options["chat"] = chat
         elif any(item.get("visual_reference") for item in attachments):
             prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
+        if scope and scope.source == "chat" and not scope.automatic and daily_chat(conversation_id) and external.get("_allow_local_memory"):
+            options["web_search"] = True
         events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
         try:
             async for event in events:
@@ -2299,7 +2303,18 @@ async def get_capability_center():
         states["voice"] = "conditional" if voice["enabled"] and voice["default_id"] and voice["daily_limit"] > 0 else "disabled"
     except TTSError:
         states["voice"] = "unavailable"
-    return {**center_catalog(space_continuity, states), "channels": channels}
+    web_search_channels = {
+        name: "unavailable" if channels[name] == "unavailable" else "unverified"
+        for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
+    }
+    if codex == "ready" and codex_web_search_supported():
+        web_search_channels["codex"] = "available"
+    for name in ("openai_compatible", "anthropic_compatible"):
+        if local_executor.has_native_web_search(name):
+            web_search_channels[name] = "conditional"
+    states["web_search"] = ("available" if "available" in web_search_channels.values()
+                            else "conditional" if "conditional" in web_search_channels.values() else "unavailable")
+    return {**center_catalog(space_continuity, states, web_search_channels=web_search_channels), "channels": channels}
 
 
 @app.get("/relay/app/capabilities/skills/{skill_id}")
