@@ -46,3 +46,15 @@ Token/缓存落库、鉴权接口和统一任务选项。测试使用临时数�
 待试用项为小家内的手机浏览器授权、实际订阅工具续调与视觉输入、长运行自动
 刷新、PWA 控件手感，以及 ChatGPT 用量页中的账单归属。离线测试与目录声明
 不等于所有模型和上述场景已经真实服务验证。无数据库迁移，无自动渠道切换。
+
+## Android 授权网络故障修复
+
+PR #160 首次试用时，服务 PATH 优先选中 Debian `/usr/bin/node`。在同一个
+FastAPI 服务环境中独立请求官方 OIDC discovery，Debian Node 返回
+`UND_ERR_CONNECT_TIMEOUT`；Termux 原生 Node 返回 HTTP 200 且 issuer 正确。
+两边均未配置 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY，没有证据表明问题来自代理。
+Debian DNS 配置与 Android 系统解析不同，但此检查未进一步认定底层网络根因。
+
+SIWC 现在优先使用已验证的 Termux 原生 Node，仍以 SIWC_NODE_BIN 显式配置
+为最高优先级，其他环境回退到 PATH。官方 OAuth 实现、权限、凭证目录和
+模型请求协议保持原样。不更改 Debian 全局网络或其他渠道。

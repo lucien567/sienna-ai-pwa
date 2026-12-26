@@ -37,11 +37,12 @@ class SIWCClient:
         self.login_error = None
 
     def command(self, operation):
-        node = os.environ.get("SIWC_NODE_BIN") or shutil.which("node")
-        if not node:
-            # The Android backend can call Termux's native Node without a Codex process.
-            candidate = Path("/data/data/com.termux/files/usr/bin/node")
-            node = str(candidate) if candidate.is_file() else None
+        # Prefer the native Android runtime used by the verified SIWC experiment.
+        # Debian's Node uses a different network stack even inside the same PRoot.
+        native = Path("/data/data/com.termux/files/usr/bin/node")
+        node = os.environ.get("SIWC_NODE_BIN") or (
+            str(native) if native.is_file() else shutil.which("node")
+        )
         if not node or not (self.bridge.parent / "node_modules" / "openai").is_dir():
             raise SIWCError("sdk_not_installed")
         return [node, str(self.bridge), str(self.directory.resolve()), operation]

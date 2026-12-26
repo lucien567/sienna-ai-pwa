@@ -31,6 +31,18 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
     def job(self, **extra):
         return {"provider_id": "siwc", "profile_id": "fixture-model", "text": "Hello", "history": [], "attachments": [], **extra}
 
+    def test_runtime_selection_keeps_override_and_prefers_verified_android_node(self):
+        import os
+        client = self.executor.siwc
+        native = "/data/data/com.termux/files/usr/bin/node"
+        with patch.dict(os.environ, {}, clear=True), patch("pathlib.Path.is_dir", return_value=True), patch("server.siwc_client.shutil.which", return_value="/usr/bin/node"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                self.assertEqual(client.command("login")[0], native)
+            with patch("pathlib.Path.is_file", return_value=False):
+                self.assertEqual(client.command("login")[0], "/usr/bin/node")
+            with patch.dict(os.environ, {"SIWC_NODE_BIN": "/custom/node"}), patch("pathlib.Path.is_file", return_value=True):
+                self.assertEqual(client.command("login")[0], "/custom/node")
+
     async def test_settings_expose_catalog_not_credentials_and_keep_other_routes(self):
         settings = await self.executor.settings()
         config = next(item for item in settings if item["provider_id"] == "siwc")
