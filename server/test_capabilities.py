@@ -16,7 +16,7 @@ from server.memory_tags import MEMORY_WRITING_RULES
 from server.native_memory_tools import tool_catalog
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
-from server.web_tools import WebToolError, extract_page, fetch_page, parse_search_html
+from server.web_tools import WebToolError, extract_page, fetch_page, parse_search_json, search_web
 
 
 class CapabilityTests(unittest.IsolatedAsyncioTestCase):
@@ -80,7 +80,7 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
         skill = json.loads(await call_chat_tool(self.continuity, READ_SKILL, {"skill": "web_search"}))
         self.assertEqual(skill["result"]["operations"][0]["id"], "web.search")
         with patch("server.capabilities.search_web", return_value={
-            "query": "旧港口", "engine": "bing", "source": "https://www.bing.com/search",
+            "query": "旧港口", "engine": "searxng", "source": "https://searxng.world/search",
             "results": [{"title": "灯塔", "url": "https://example.com/light", "snippet": "旧港口资料"}],
         }) as search:
             result = json.loads(await call_chat_tool(self.continuity, EXECUTE, {
@@ -110,15 +110,43 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             })
 
     def test_web_parsers_extract_search_and_page_with_limits(self):
-        search = parse_search_html('''
-          <li class="b_algo"><h2><a href="https://example.com/one">标题 <strong>一</strong></a></h2>
-            <div class="b_caption"><p class="b_lineclamp">摘要一<a href="https://example.com/one">阅读更多</a></p></div></li>
-          <li class="b_algo"><h2><a href="https://example.com/two">标题二</a></h2>
-            <div class="b_caption"><p>摘要二</p></div></li>
-        ''', max_results=1)
-        self.assertEqual(search[0]["title"], "标题 一")
-        self.assertEqual(search[0]["url"], "https://example.com/one")
-        self.assertIn("摘要一", search[0]["snippet"])
+        payload = {
+            "query": "猫咪", "results": [
+                {"title": "猫咪的健康与营养", "url": "https://example.com/cat", "content": "真实摘要"},
+                {"title": "无关内容", "url": "https://example.com/other", "content": "其他摘要"},
+                {"title": "重复", "url": "https://example.com/cat", "content": "重复摘要"},
+            ],
+        }
+        self.assertEqual(parse_search_json(payload, "猫咪"), [
+            {"title": "猫咪的健康与营养", "url": "https://example.com/cat", "snippet": "真实摘要"},
+        ])
+        for bad, message in (
+            ({"query": "猫咪", "results": [{"title": "无关内容", "url": "https://example.com"}], "content": ""}, "不相关"),
+            ({"query": "哈利·波特", "results": payload["results"]}, "不匹配"),
+            ([], "异常结果"),
+        ):
+            with self.assertRaises(WebToolError) as caught:
+                parse_search_json(bad, "猫咪")
+            self.assertIn(message, str(caught.exception))
+        for data, message in ((b"<html>captcha</html>", "无法解析"), (b"not json", "无法解析")):
+            with patch("server.web_tools._request", return_value=("https://searxng.world/search", "application/json",
+                                                                  "utf-8", data, False)):
+                with self.assertRaises(WebToolError) as caught:
+                    search_web("猫咪")
+                self.assertIn(message, str(caught.exception))
+        with patch("server.web_tools._request", side_effect=WebToolError("网页内容类型不受支持")):
+            with self.assertRaises(WebToolError) as caught:
+                search_web("猫咪")
+            self.assertIn("异常页面", str(caught.exception))
+        with patch("server.web_tools._request", return_value=(
+            "https://searxng.world/search", "application/json", "utf-8",
+            json.dumps(payload, ensure_ascii=False).encode(), False,
+        )) as request:
+            result = search_web("猫咪", 5)
+            self.assertEqual(result["engine"], "searxng")
+            self.assertEqual(result["results"][0]["title"], "猫咪的健康与营养")
+            self.assertEqual(request.call_args.args[0], "https://searxng.world/search?q=%E7%8C%AB%E5%92%AA&format=json")
+            self.assertEqual(request.call_args.kwargs["allowed_types"], {"application/json"})
         page = extract_page(
             '<html><head><title> 示例 页面 </title><script>ignore()</script></head>'
             '<body><nav>导航</nav><main><h1>标题</h1><p>第一段</p><p>第二段 ' + "长" * 900 + '</p></main></body></html>',

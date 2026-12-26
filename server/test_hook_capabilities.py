@@ -320,7 +320,7 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_web_tools_are_available_to_hook_through_same_registry(self):
         self.service.save_settings({"request_limit": 2})
-        search = {"query": "旧港口", "engine": "bing", "source": "https://www.bing.com/search",
+        search = {"query": "旧港口", "engine": "searxng", "source": "https://searxng.world/search",
                   "results": [{"title": "灯塔资料", "url": "https://example.com/light", "snippet": "外部摘要"}]}
         page = {"source": "https://example.com/light", "title": "灯塔资料", "text": "外部正文", "truncated": False}
         self.responses = [
