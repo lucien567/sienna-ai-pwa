@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "5912131642195794780";
-import { createSummaryUi } from "./summary-ui.js?v=5912131642195794780";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=5912131642195794780";
-import { renderMarkdown } from "./markdown.js?v=5912131642195794780";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=5912131642195794780";
-import { createReadingRoom } from "./reading.js?v=5912131642195794780";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=5912131642195794780";
-import { createVoiceSettings } from "./voice-settings.js?v=5912131642195794780";
-import { installSelectSheet } from "./select-sheet.js?v=5912131642195794780";
+const FRONTEND_BUILD = "4751851396668676080";
+import { createSummaryUi } from "./summary-ui.js?v=4751851396668676080";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4751851396668676080";
+import { renderMarkdown } from "./markdown.js?v=4751851396668676080";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=4751851396668676080";
+import { createReadingRoom } from "./reading.js?v=4751851396668676080";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4751851396668676080";
+import { createVoiceSettings } from "./voice-settings.js?v=4751851396668676080";
+import { installSelectSheet } from "./select-sheet.js?v=4751851396668676080";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -578,7 +578,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=5912131642195794780";
+import { createMindUI } from "./mind-ui.js?v=4751851396668676080";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -9062,6 +9062,14 @@ function collectionImage(id,name,thumbnail=true){
   image.decoding="async";
   return image;
 }
+function collectionDisplayTitle(item){
+  const title=(item.name||"").trim();
+  if(!title||/^(?:互动作品|HTML(?:\s*作品)?|SVG(?:\s*作品)?|图片|收藏图片|未命名(?:作品|图片)?|无标题|image|photo|picture|untitled|attachment)$/i.test(title))return "";
+  if(item.kind!=="image")return title;
+  if(/\.(?:png|jpe?g|gif|webp|avif|heic|bmp|svg)$/i.test(title))return "";
+  if(/^(?:[a-f\d]{16,}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|\d{8,}|(?:image|img|photo|picture|attachment|generated|图片|图像|生成图片)[\s_-]*\d[\w-]*)$/i.test(title))return "";
+  return title;
+}
 function collectionGo(albumId,imageId=null,kind=collectionPage.kind){
   go("collection",{albumId,imageId,kind,scroll:0});
 }
@@ -9097,7 +9105,9 @@ async function renderCollection(entry){
         open.append(picture);
         body.append(open);
       }
-      body.append(collectionNode("h2",item.name,"collection-detail-title"),collectionNode("p",formatMemoryTime(item.created_at),"muted"));
+      const title=collectionDisplayTitle(item);
+      if(title)body.append(collectionNode("h2",title,"collection-detail-title"));
+      body.append(collectionNode("p",formatMemoryTime(item.created_at),"muted"));
       const note=collectionNode("details","","collection-letter");
       note.append(collectionNode("summary","收藏感想"),collectionNode("p",item.thought||"还没有写下感想。"));
       body.append(note);
@@ -9169,9 +9179,12 @@ async function renderCollection(entry){
           for(const item of result.items){
             if(page.kind==="image")collectionVisiblePhotos.push(item);
             const day=page.kind==="work"?"作品":new Date(item.created_at).toLocaleDateString("zh-CN");
-            if(day!==date){date=day;grid=collectionNode("div","",page.kind==="work"?"collection-grid collection-work-grid":"collection-grid");listing.append(collectionNode("h2",day),grid);}
+            if(day!==date){date=day;grid=collectionNode("div","",page.kind==="work"?"collection-grid collection-work-grid":"collection-photo-grid");listing.append(collectionNode("h2",day),grid);}
             const card=collectionButton("",()=>page.kind==="work"?collectionGo(album?.id??null,item.id,page.kind):openImageViewer(item.url,item.name,collectionVisiblePhotos.map(photo=>photo.url),collectionVisiblePhotos.findIndex(photo=>photo.id===item.id),collectionVisiblePhotos.slice()),"collection-card");
-            card.append(page.kind==="work"?collectionWorkCover(item):collectionImage(item.id,item.name),collectionNode("p",item.name));
+            card.append(page.kind==="work"?collectionWorkCover(item):collectionImage(item.id,item.name));
+            const title=collectionDisplayTitle(item);
+            if(title)card.append(collectionNode("p",title));
+            card.setAttribute("aria-label",title||(page.kind==="work"?"查看作品":"查看原图"));
             grid.append(card);
           }
           loaded+=result.items.length;collectionPage.loaded=loaded;

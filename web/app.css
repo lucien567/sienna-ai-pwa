@@ -3916,6 +3916,8 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .collection-controls { display:flex; flex-wrap:wrap; gap:8px; }
 .collection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px 16px; align-items:start; }
 .collection-grid:has(> :only-child) { grid-template-columns:1fr; }
+.collection-photo-grid { columns:2; column-gap:16px; }
+.collection-photo-grid > .collection-card { display:inline-grid; width:100%; margin:0 0 24px; break-inside:avoid; vertical-align:top; }
 .collection-albums { display:grid; gap:32px; }
 .collection-card { min-width:0; display:grid; gap:8px; text-align:left; padding:0; border:0; border-radius:4px; color:var(--home-ink); background:transparent; }
 .collection-card img,.collection-empty-cover { display:block; width:100%; height:auto; object-fit:contain; border-radius:4px; box-shadow:0 7px 20px #57412e20; }
