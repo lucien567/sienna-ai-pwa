@@ -1463,15 +1463,16 @@ class LocalExecutor:
         observe_request=None, observe_phase=None,
         has_cache_breakpoints: bool = False,
         vision_remaining: int = 0, hook_context=None, continuity=None, native_web_search: bool = False,
-        request_turn=None,
+        request_turn=None, transport_provider=None,
     ) -> dict[str, object] | None:
         """Offer the stable Home tool catalog through the existing function-call loop."""
+        transport_provider = transport_provider or ("anthropic" if anthropic else "openai")
         continuity = continuity or self.space_continuity
         local_catalog = chat_tools(continuity) if continuity is not None and allow_local_memory else []
         local_tools = {entry["name"] for entry in local_catalog}
         catalog = local_catalog
         if not catalog and not native_web_search:
-            _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
+            _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", transport_provider)
             return None
         tools = []
         for entry in catalog:
@@ -1489,7 +1490,7 @@ class LocalExecutor:
         if native_web_search:
             tools.append({"type": _DEEPSEEK_WEB_SEARCH})
         if not tools:
-            _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
+            _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", transport_provider)
             return None
         request_body = {**body, "tools": tools, "messages": list(body["messages"])}
         note = "\n" + tool_instructions()
@@ -1517,7 +1518,7 @@ class LocalExecutor:
             try:
                 def request():
                     if request_turn:
-                        return asyncio.to_thread(request_turn, request_body, on_delta)
+                        return request_turn(request_body, on_delta)
                     return (
                         asyncio.to_thread(
                             self._stream_api_tool_turn,
@@ -1535,7 +1536,7 @@ class LocalExecutor:
                 if step == 0 and error.code in {400, 422} and not has_cache_breakpoints:
                     _LOG.warning(
                         "home_mcp_tools provider=%s outcome=provider_rejected status=%s",
-                        "anthropic" if anthropic else "openai", error.code,
+                        transport_provider, error.code,
                     )
                     return None
                 raise
@@ -1552,7 +1553,7 @@ class LocalExecutor:
             )
             _LOG.warning(
                 "home_mcp_turn provider=%s outcome=%s tool_names=%s",
-                "anthropic" if anthropic else "openai",
+                transport_provider,
                 "tool_calls" if calls else "text_only",
                 ",".join(
                     str(call.get("name") if anthropic else
@@ -1782,9 +1783,30 @@ class LocalExecutor:
             session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(session_context, ensure_ascii=False)))
             if config.get("reasoning_effort"):
                 body["reasoning_effort"] = config["reasoning_effort"]
-            def siwc_turn(request_body, delta=None):
-                return self.siwc.run("infer", {**request_body, "_timeout_ms": transport_timeout_ms,
-                                               "_session_id": session_id}, delta)
+            transport_diagnostics = []
+            async def siwc_turn(request_body, delta=None):
+                def phase(event):
+                    name = event["phase"]
+                    if name in {"app_server_started", "request_submitted", "raw_first_text"}:
+                        _job_callback(job, "_provider_diagnostic_observer", name)
+                    if name == "transport_finished":
+                        times = event["bridge_phases_ms"]
+                        def duration(start, end):
+                            return times[end] - times[start] if start in times and end in times else None
+                        transport_diagnostics.append({
+                            "request": len(transport_diagnostics) + 1,
+                            "total_ms": event["elapsed_ms"], "process_start_ms": event["process_start_ms"],
+                            "bridge_phases_ms": times,
+                            "lock_wait_ms": duration("lock_started", "lock_acquired"),
+                            "credentials_ms": duration("lock_acquired", "credentials_ready"),
+                            "response_headers_ms": duration("request_submitted", "response_headers"),
+                            "first_event_ms": duration("request_submitted", "first_event"),
+                            "first_raw_text_ms": duration("request_submitted", "raw_first_text"),
+                            "response_complete_ms": duration("request_submitted", "response_completed"),
+                        })
+                        _job_callback(job, "_projection_observer", {"siwc_transport": list(transport_diagnostics)})
+                return await self.siwc.run_async("infer", {**request_body, "_timeout_ms": transport_timeout_ms,
+                                                           "_session_id": session_id}, delta, on_phase=phase)
         usage_calls = []
         completed_request = None
 
@@ -1856,6 +1878,8 @@ class LocalExecutor:
                     completed_request = request_body
                     return response
                 finally:
+                    if provider == "siwc" and not attempt.returned:
+                        usage = normalize_usage(attempt.raw)
                     if attempt.submission != "not_submitted":
                         usage_calls.append(usage)
                         _job_callback(job, "_usage_observer", usage)
@@ -1873,6 +1897,8 @@ class LocalExecutor:
 
             def on_delta(delta: str) -> None:
                 loop.call_soon_threadsafe(callback, delta)
+            if provider == "siwc":
+                on_delta = callback
         try:
             hook_context = job.get("_hook_context")
             scope = current_call.get()
@@ -1892,6 +1918,7 @@ class LocalExecutor:
                 native_web_search=native_web_search,
                 vision_remaining=max(0, 16 - len(_images(job.get("attachments")))) if config.get("vision_enabled") else 0,
                 request_turn=siwc_turn if provider == "siwc" else None,
+                transport_provider="siwc" if provider == "siwc" else None,
             )
         except HTTPError as error:
             raise _http_error(error, provider) from error
@@ -1902,7 +1929,7 @@ class LocalExecutor:
             if result.get("_sources"):
                 result["_sources"] = merge_sources(result["_sources"])
         elif provider == "siwc":
-            result = await observe_request(body, lambda: asyncio.to_thread(siwc_turn, body, on_delta))
+            result = await observe_request(body, lambda: siwc_turn(body, on_delta))
         elif streaming:
             try:
                 stream_body = {**body, "stream": True}

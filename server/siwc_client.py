@@ -7,9 +7,9 @@ import logging
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import time
 
-from server.model_calls import UpstreamModelError, observe_stream_usage
+from server.model_calls import UpstreamModelError, observe_stream_usage, current_call, model_call_deadline
 
 _LOG = logging.getLogger(__name__)
 
@@ -72,48 +72,125 @@ class SIWCClient:
         return self._read("models.json", [])
 
     def run(self, operation, body=None, on_delta=None):
+        """Synchronous entry for local scripts; application calls use run_async."""
+        return asyncio.run(self.run_async(operation, body, on_delta))
+
+    async def run_async(self, operation, body=None, on_delta=None, on_phase=None):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        scope = current_call.get()
+        deadlines = [value for value in (model_call_deadline.get(), scope.deadline if scope else None)
+                     if value is not None]
+        deadline = min(deadlines) if deadlines else None
+        payload = dict(body or {})
+        if operation == "infer" and deadline is not None:
+            payload["_deadline_ms"] = round((time.time() + deadline - loop.time()) * 1000)
+        process = reader = None
         result = None
-        with subprocess.Popen(self.command(operation), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, env=self.environment()) as process:
-            try:
+        forwarding = True
+        phases = {}
+        process_start_ms = None
+        allowed_phases = {"lock_started", "lock_acquired", "credentials_ready", "request_submitted",
+                          "response_headers", "first_event", "raw_first_text", "response_completed"}
+
+        def consume(event):
+            nonlocal result
+            if "usage" in event:
+                # The reader remains alive through shutdown, inside ModelAttempt.
+                observe_stream_usage(event["usage"], event.get("model"))
+            name, elapsed = event.get("phase"), event.get("elapsed_ms")
+            if name in allowed_phases and type(elapsed) is int and elapsed >= 0:
+                phases.setdefault(name, elapsed)
+                if forwarding and on_phase:
+                    on_phase({"phase": name, "elapsed_ms": elapsed})
+            if not forwarding:
+                return
+            if "delta" in event and on_delta:
+                on_delta(event["delta"])
+            if "error" in event:
+                details = event["error"]
+                _LOG.warning("siwc_bridge_error operation=%s code=%s status=%s type=%s cause=%s",
+                             operation, details.get("code"), details.get("status"),
+                             details.get("type"), details.get("cause_code"))
+                raise SIWCError(details["code"])
+            if "result" in event:
+                result = event["result"]
+
+        async def read_events():
+            # Usage attribution and encrypted reasoning can exceed readline's
+            # default 64 KiB. Parse complete protocol lines without a size cutoff.
+            pending = b""
+            while chunk := await process.stdout.read(65536):
+                pending += chunk
+                while b"\n" in pending:
+                    line, _, pending = pending.partition(b"\n")
+                    if line:
+                        consume(json.loads(line))
+            if pending:
+                consume(json.loads(pending))
+
+        try:
+            async with asyncio.timeout_at(deadline):
+                process = await asyncio.create_subprocess_exec(
+                    *self.command(operation), stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    env=self.environment())
+                process_start_ms = round((loop.time() - started) * 1000)
+                if on_phase:
+                    on_phase({"phase": "app_server_started", "elapsed_ms": process_start_ms})
+                reader = asyncio.create_task(read_events())
                 input_failed = False
                 try:
-                    process.stdin.write(json.dumps(body or {}, ensure_ascii=False))
-                except BrokenPipeError:
+                    process.stdin.write(json.dumps(payload, ensure_ascii=False).encode())
+                    await process.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
                     input_failed = True
                 finally:
-                    try:
-                        process.stdin.close()
-                    except BrokenPipeError:
-                        input_failed = True
-                # A bridge can reject before reading stdin (for example ELOCKED).
-                # Read its structured error instead of misreporting a pipe as HTTPS.
-                for line in process.stdout:
-                    event = json.loads(line)
-                    if "usage" in event:
-                        observe_stream_usage(event["usage"], event.get("model"))
-                    if "delta" in event and on_delta:
-                        on_delta(event["delta"])
-                    if "error" in event:
-                        details = event["error"]
-                        _LOG.warning("siwc_bridge_error operation=%s code=%s status=%s type=%s cause=%s",
-                                     operation, details.get("code"), details.get("status"),
-                                     details.get("type"), details.get("cause_code"))
-                        raise SIWCError(event["error"]["code"])
-                    if "result" in event:
-                        result = event["result"]
-                code = process.wait(timeout=5)
+                    process.stdin.close()
+                # Shield only the reader, so cancellation can stop the process and
+                # drain already received usage before the attempt is finalized.
+                await asyncio.shield(reader)
+                code = await process.wait()
                 if input_failed or code or result is None:
                     raise SIWCError("sdk_process_failed")
                 return result
-            finally:
-                if process.poll() is None:
-                    process.terminate()
+        except TimeoutError as error:
+            raise SIWCError("inference_timeout") from error
+        finally:
+            forwarding = False
+            if process is not None:
+                if process.returncode is None:
                     try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                if process.stdin:
+                    process.stdin.close()
+
+                async def reap():
+                    if reader is not None:
+                        await asyncio.gather(reader, return_exceptions=True)
+                    await process.wait()
+
+                cleanup = asyncio.create_task(reap())
+                try:
+                    await asyncio.wait_for(asyncio.shield(cleanup), 5)
+                except (TimeoutError, asyncio.CancelledError) as error:
+                    if process.returncode is None:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                    await asyncio.shield(cleanup)
+                    if isinstance(error, asyncio.CancelledError):
+                        raise
+            elapsed_ms = round((loop.time() - started) * 1000)
+            diagnostic = {"phase": "transport_finished", "elapsed_ms": elapsed_ms,
+                          "process_start_ms": process_start_ms, "bridge_phases_ms": phases}
+            if on_phase:
+                on_phase(diagnostic)
+            _LOG.info("siwc_transport_timing operation=%s total_ms=%s process_start_ms=%s phases_ms=%s",
+                      operation, elapsed_ms, process_start_ms, json.dumps(phases, separators=(",", ":")))
 
     @staticmethod
     def environment():
@@ -174,4 +251,4 @@ class SIWCClient:
     async def logout(self):
         async with self.login_lock:
             await self.cancel_login()
-            return await asyncio.to_thread(self.run, "logout")
+            return await self.run_async("logout")

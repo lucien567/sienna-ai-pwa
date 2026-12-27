@@ -125,6 +125,52 @@ test('refresh rotates and verifies credentials, invalid refresh requires reautho
   assert.equal((await run(invalid,'models',{},'refresh-invalid')).code,1);
   assert.equal(JSON.parse(await readFile(join(invalid,'connection.json'),'utf8')).status,'reauth_required');
 });
+for(const [operation,mode] of [['infer','inference-unauthorized'],['models','catalog-unauthorized']])test(`${operation} 401 preserves renewable authorization without retry`,async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const before=await readFile(join(dir,'connection.json'),'utf8');
+  const result=await run(dir,operation,{model:'fixture-model',messages:[{role:'user',content:'Hello'}]},mode);
+  assert.equal(result.code,1);
+  assert.equal(result.events.at(-1).error.status,401);
+  assert.equal(await readFile(join(dir,'connection.json'),'utf8'),before);
+});
+test('concurrent expired requests rotate refresh credentials only once',async()=>{
+  const dir=await fixture({expired:true});
+  const results=await Promise.all([run(dir,'models',{},'refresh-once'),run(dir,'models',{},'refresh-once')]);
+  assert.deepEqual(results.map(r=>r.code),[0,0]);
+  assert.equal(await readFile(join(dir,'refresh-count'),'utf8'),'1');
+});
+test('an open inference stream releases the credential lock for another request',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const child=spawn(process.execPath,['--import',new URL('./test-fixture.mjs',import.meta.url).pathname,new URL('./bridge.mjs',import.meta.url).pathname,dir,'infer'],{env:{...process.env,SIWC_FIXTURE:'delayed-completion'}});
+  const closed=once(child,'close');
+  let buffer='';
+  const ready=new Promise(resolve=>child.stdout.on('data',data=>{
+    buffer+=data;if(buffer.includes('"delta":"Fixture reply."'))resolve();
+  }));
+  child.stdin.end(JSON.stringify({model:'fixture-model',messages:[{role:'user',content:'Hello'}]}));
+  try {
+    await ready;
+    const second=await run(dir,'infer',{model:'fixture-model',messages:[{role:'user',content:'Hello again'}]},'lock-no-wait');
+    assert.equal(second.code,0,JSON.stringify(second.events));
+    assert.equal(child.exitCode,null,'second request must finish before the first stream');
+  } finally {child.kill();await closed;}
+});
+test('transport phases distinguish response headers, first event, text and completion',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const result=await run(dir,'infer',{model:'fixture-model',messages:[{role:'user',content:'PRIVATE_INPUT'}]});
+  const phases=result.events.filter(e=>e.phase);
+  assert.deepEqual(phases.map(e=>e.phase),['lock_started','lock_acquired','credentials_ready','request_submitted','response_headers','first_event','raw_first_text','response_completed']);
+  assert.ok(phases.every(e=>Number.isFinite(e.elapsed_ms) && e.elapsed_ms>=0));
+  assert.ok(phases.every((e,i)=>!i || e.elapsed_ms>=phases[i-1].elapsed_ms));
+  assert.ok(!JSON.stringify(phases).includes('PRIVATE_INPUT'));
+});
+test('caller deadline reaches the bridge without entering the Responses input',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const body={model:'fixture-model',messages:[{role:'user',content:'Hello'}],_timeout_ms:600000,_deadline_ms:Date.now()+500};
+  const result=await run(dir,'infer',body,'stream-timeout');
+  assert.equal(result.events.at(-1).error.code,'inference_timeout');
+  assert.equal(responseBody(body)._deadline_ms,undefined);
+});
 test('logout clears local secrets even if remote revocation cannot be confirmed',async()=>{
   const dir=await fixture();const result=await run(dir,'logout',{},'revoke-failed');
   assert.equal(result.code,1);

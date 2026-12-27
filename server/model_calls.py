@@ -467,7 +467,7 @@ class ModelAttempt:
         status = "succeeded" if self.returned else "incomplete"
         if isinstance(error, BackgroundCallBlocked):
             status, reason = "blocked", str(error)
-        elif isinstance(error, TimeoutError) or reason in {"TimeoutError", "CodexTurnTimeout"}:
+        elif isinstance(error, TimeoutError) or reason in {"TimeoutError", "CodexTurnTimeout", "inference_timeout"}:
             status = "timeout"
         elif isinstance(error, (asyncio.CancelledError, GeneratorExit)):
             status = ("timeout" if isinstance(error, asyncio.CancelledError) and self.deadline is not None

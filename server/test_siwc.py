@@ -6,6 +6,9 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
+import os
+import signal
+import sys
 
 from server.integrations import LocalExecutor, ProviderError
 from server.model_calls import call_scope, connection_pause_reason
@@ -47,7 +50,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
     async def test_cache_session_is_stable_across_turns_and_isolated_by_conversation(self):
         response = {"choices": [{"message": {"content": "OK"}}], "usage": {"input_tokens": 10, "output_tokens": 1}}
         sessions = []
-        with patch.object(self.executor.siwc, "run", return_value=response) as run:
+        with patch.object(self.executor.siwc, "run_async", return_value=response) as run:
             for conversation in ("main", "main", "another-window"):
                 with call_scope("chat", conversation):
                     await self.executor.execute(self.job(_allow_local_memory=False))
@@ -71,14 +74,14 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_chat_and_summary_share_transport_and_account_actual_cache_usage(self):
         calls = []
-        def transport(operation, body, delta=None):
+        def transport(operation, body, delta=None, on_phase=None):
             calls.append(copy.deepcopy(body))
             if delta:
                 delta("Hello back")
             return {"model": "fixture-model", "choices": [{"finish_reason": "stop", "message": {"content": "Hello back"}}],
                     "usage": {"input_tokens": 14, "output_tokens": 8, "total_tokens": 22,
                               "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}}}
-        with patch.object(self.executor.siwc, "run", side_effect=transport):
+        with patch.object(self.executor.siwc, "run_async", side_effect=transport):
             for summary in (False, True):
                 with call_scope("summary_preview" if summary else "chat", "main"):
                     result = await self.executor.execute(self.job(_summary_only=summary, _allow_local_memory=False))
@@ -98,7 +101,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
         calls = []
         original_output = [{"type": "reasoning", "encrypted_content": "synthetic"},
                            {"type": "function_call", "name": "home_write_core_memory", "call_id": "call-1", "arguments": "{}"}]
-        def transport(operation, body, delta=None):
+        def transport(operation, body, delta=None, on_phase=None):
             calls.append(copy.deepcopy(body))
             if len(calls) == 1:
                 return {"choices": [{"message": {"content": "", "_responses_output": original_output, "tool_calls": [{
@@ -109,7 +112,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.continuity.list_core_memories(), [receipt])
             self.assertEqual(body["messages"][-2]["_responses_output"], original_output)
             return {"choices": [{"message": {"content": "已记录"}}], "usage": {"input_tokens": 20, "output_tokens": 6}}
-        with patch.object(self.executor.siwc, "run", side_effect=transport), call_scope("chat", "main"):
+        with patch.object(self.executor.siwc, "run_async", side_effect=transport), call_scope("chat", "main"):
             result = await self.executor.execute(self.job(current_message_id=message["id"]))
         self.assertEqual(result["text"], "已记录")
         self.assertEqual(result["usage"]["requests"], 2)
@@ -120,7 +123,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM model_call_attempts WHERE provider_id='siwc' AND status='succeeded'").fetchone()[0], 2)
 
     async def test_invalid_authorization_is_recorded_and_pauses_background_without_retry(self):
-        with patch.object(self.executor.siwc, "run", side_effect=SIWCError("invalid_grant")) as run:
+        with patch.object(self.executor.siwc, "run_async", side_effect=SIWCError("invalid_grant")) as run:
             with call_scope("chat", "main"), self.assertRaises(ProviderError):
                 await self.executor.execute(self.job(_allow_local_memory=False))
             self.assertEqual(run.call_count, 1)
@@ -150,7 +153,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(profile["supported_in_api"])
         response = {"model": "future-hidden", "choices": [{"finish_reason": "stop", "message": {"content": "Fixture reply."}}],
                     "usage": {"input_tokens": 14, "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}, "output_tokens": 8}}
-        with patch.object(self.executor.siwc, "run", return_value=response) as run, call_scope("chat", "main"):
+        with patch.object(self.executor.siwc, "run_async", return_value=response) as run, call_scope("chat", "main"):
             result = await self.executor.execute(self.job(profile_id="future-hidden", _allow_local_memory=False))
         self.assertEqual(run.call_args.args[1]["model"], "future-hidden")
         self.assertEqual(run.call_args.args[1]["reasoning_effort"], "future-depth")
@@ -159,7 +162,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             recorded = db.execute("SELECT raw_usage,cached_input_tokens,cache_creation_input_tokens FROM model_call_attempts ORDER BY id DESC LIMIT 1").fetchone()
         self.assertEqual(json.loads(recorded["raw_usage"])["input_tokens_details"]["cached_tokens"], 4)
         self.assertEqual((recorded["cached_input_tokens"], recorded["cache_creation_input_tokens"]), (4, 2))
-        with patch.object(self.executor.siwc, "run", side_effect=SIWCError("permission_denied")):
+        with patch.object(self.executor.siwc, "run_async", side_effect=SIWCError("permission_denied")):
             with self.assertRaisesRegex(ProviderError, "permission_denied"):
                 await self.executor.execute(self.job(profile_id="future-hidden", _allow_local_memory=False))
 
@@ -193,8 +196,8 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             cmd = original(operation)
             return [cmd[0], "--import", str(fixture), *cmd[1:]]
         with patch.object(client, "command", side_effect=command):
-            self.assertEqual(client.run("models")[0]["model"], "fixture-model")
-            answer = client.run("infer", {"model": "fixture-model", "messages": [{"role": "user", "content": "Hello"}]})
+            self.assertEqual((await client.run_async("models"))[0]["model"], "fixture-model")
+            answer = await client.run_async("infer", {"model": "fixture-model", "messages": [{"role": "user", "content": "Hello"}]})
         self.assertEqual(answer["choices"][0]["message"]["content"], "Fixture reply.")
         self.assertEqual(answer["usage"]["total_tokens"], 22)
 
@@ -212,6 +215,163 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             error = SIWCError(code)
             self.assertFalse(error.hard_pause)
             self.assertNotIn("请在渠道设置", str(error))
+
+    async def test_cancel_reaps_transport_and_records_usage_received_during_shutdown(self):
+        client = self.executor.siwc
+        pid_file = Path(self.temp.name) / "child.pid"
+        code = '''import sys,time,json,signal,os
+sys.stdin.read()
+def stop(*args):
+ print(json.dumps({"usage":{"input_tokens":20,"output_tokens":3}}),flush=True)
+ print(json.dumps({"delta":"late"}),flush=True)
+ sys.exit(0)
+signal.signal(signal.SIGTERM,stop)
+open(sys.argv[1],"w").write(str(os.getpid()))
+print(json.dumps({"usage":{"input_tokens":14,"output_tokens":1,"attribution":{"padding":"x"*131072}}}),flush=True)
+print(json.dumps({"delta":"early"}),flush=True)
+time.sleep(15)
+'''
+        ready = asyncio.Event()
+        deltas, usages = [], []
+        def delta(text):
+            deltas.append(text)
+            ready.set()
+        with patch.object(client, "command", return_value=[sys.executable, "-c", code, str(pid_file)]):
+            with call_scope("chat", "main"):
+                task = asyncio.create_task(self.executor.execute(self.job(
+                    _allow_local_memory=False, _reply_delta_observer=delta, _usage_observer=usages.append)))
+            pid = None
+            try:
+                await asyncio.wait_for(ready.wait(), 5)
+                pid = int(pid_file.read_text())
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                self.assertEqual(deltas, ["early"])
+                self.assertEqual(usages[-1]["input_tokens"], 20)
+                with self.storage._database() as db:
+                    row = db.execute("SELECT status,input_tokens,output_tokens,transport_retries FROM model_call_attempts").fetchone()
+                self.assertEqual(tuple(row), ("interrupted", 20, 3, 0))
+            finally:
+                if pid is not None:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+    async def test_siwc_timeout_is_classified_as_timeout_without_retry(self):
+        with patch.object(self.executor.siwc, "run_async", side_effect=SIWCError("inference_timeout")):
+            with call_scope("chat", "main"), self.assertRaises(ProviderError):
+                await self.executor.execute(self.job(_allow_local_memory=False))
+        with self.storage._database() as db:
+            row = db.execute("SELECT status,error_reason,transport_retries FROM model_call_attempts").fetchone()
+        self.assertEqual(tuple(row), ("timeout", "inference_timeout", 0))
+
+    async def test_deadline_reaps_process_and_keeps_missing_usage_unknown(self):
+        client = self.executor.siwc
+        pid_file = Path(self.temp.name) / "deadline.pid"
+        code = """import sys,time,json,os
+body=json.load(sys.stdin)
+assert isinstance(body['_deadline_ms'],int)
+assert body['_timeout_ms']==600000
+open(sys.argv[1],'w').write(str(os.getpid()))
+time.sleep(15)
+"""
+        with patch.object(client, "command", return_value=[sys.executable, "-c", code, str(pid_file)]):
+            with call_scope("chat", "main", deadline=asyncio.get_running_loop().time() + 1):
+                with self.assertRaisesRegex(ProviderError, "超时"):
+                    await self.executor.execute(self.job(_allow_local_memory=False))
+        pid = int(pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        with self.storage._database() as db:
+            row = db.execute("SELECT status,input_tokens,output_tokens,transport_retries FROM model_call_attempts").fetchone()
+        self.assertEqual(tuple(row), ("timeout", None, None, 0))
+
+    async def test_cancel_kills_and_reaps_a_process_that_ignores_termination(self):
+        client = self.executor.siwc
+        pid_file = Path(self.temp.name) / "stubborn.pid"
+        code = """import sys,time,json,signal,os
+signal.signal(signal.SIGTERM,signal.SIG_IGN)
+sys.stdin.read()
+open(sys.argv[1],'w').write(str(os.getpid()))
+print(json.dumps({'delta':'ready'}),flush=True)
+time.sleep(15)
+"""
+        ready = asyncio.Event()
+        with patch.object(client, "command", return_value=[sys.executable, "-c", code, str(pid_file)]):
+            task = asyncio.create_task(client.run_async("infer", {}, lambda _: ready.set()))
+            pid = None
+            try:
+                await asyncio.wait_for(ready.wait(), 5)
+                pid = int(pid_file.read_text())
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 7)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            finally:
+                if pid is not None:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_offline_bridge_reports_safe_timings_and_correct_channel(self):
+        client = self.executor.siwc
+        original = client.command
+        fixture = client.bridge.parent / "test-fixture.mjs"
+        def command(operation):
+            cmd = original(operation)
+            return [cmd[0], "--import", str(fixture), *cmd[1:]]
+        projections, phases, deltas = [], [], []
+        with patch.object(client, "command", side_effect=command), call_scope("chat", "main"):
+            with self.assertLogs("server.integrations", level="WARNING") as logs:
+                result = await self.executor.execute(self.job(
+                    _projection_observer=projections.append,
+                    _provider_diagnostic_observer=phases.append,
+                    _reply_delta_observer=deltas.append))
+        self.assertEqual(result["text"], "Fixture reply.")
+        self.assertEqual(deltas, ["Fixture reply."])
+        self.assertEqual(phases, ["app_server_started", "request_submitted", "raw_first_text"])
+        transport = next(item["siwc_transport"] for item in projections if "siwc_transport" in item)[0]
+        self.assertEqual(transport["request"], 1)
+        for field in ("total_ms", "process_start_ms", "lock_wait_ms", "credentials_ms", "response_headers_ms",
+                      "first_event_ms", "first_raw_text_ms", "response_complete_ms"):
+            self.assertGreaterEqual(transport[field], 0, field)
+        self.assertLessEqual(transport["first_event_ms"], transport["response_complete_ms"])
+        self.assertTrue(all("provider=siwc" in line for line in logs.output))
+        self.assertNotIn("synthetic-secret", json.dumps(transport))
+
+    async def test_reply_metrics_persist_transport_and_first_visible_timings(self):
+        from server.attachments import AttachmentStore
+        from server.events import EventHub
+        from server.replies import ReplyCoordinator
+        client = self.executor.siwc
+        original = client.command
+        fixture = client.bridge.parent / "test-fixture.mjs"
+        def command(operation):
+            cmd = original(operation)
+            return [cmd[0], "--import", str(fixture), *cmd[1:]]
+        coordinator = ReplyCoordinator(self.storage, AttachmentStore(Path(self.temp.name) / "uploads", 1024),
+                                       EventHub(), self.executor, AsyncMock())
+        with patch.object(client, "command", side_effect=command):
+            await coordinator.submit("main", "sienna", "claude", "siwc", "Hello", [])
+            await asyncio.wait_for(coordinator.wait_idle("main"), 10)
+        metric = self.storage.recent_reply_metrics(1)[0]
+        self.assertEqual(metric["status"], "succeeded")
+        self.assertEqual(metric["provider_id"], "siwc")
+        for field in ("first_raw_text_ms", "first_published_delta_ms", "reply_complete_ms"):
+            self.assertIsNotNone(metric[field], field)
+        self.assertGreaterEqual(metric["first_published_delta_ms"], metric["first_raw_text_ms"])
+        self.assertEqual(len(metric["siwc_transport"]), 1)
+        self.assertIsNotNone(metric["siwc_transport"][0]["first_event_ms"])
 
     async def test_explicit_login_replaces_pending_browser_session(self):
         client = self.executor.siwc

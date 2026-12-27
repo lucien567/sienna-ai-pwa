@@ -2473,7 +2473,7 @@ async def siwc_logout():
 @app.post("/relay/app/settings/siwc/models")
 async def siwc_models():
     try:
-        await asyncio.to_thread(local_executor.siwc.run, "models")
+        await local_executor.siwc.run_async("models")
         return {"claude": await local_executor.settings()}
     except SIWCError as error:
         return JSONResponse({"error": str(error)}, status_code=400)

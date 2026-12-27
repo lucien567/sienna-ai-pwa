@@ -729,7 +729,7 @@ class ReplyCoordinator:
                 **{field: projection_diagnostics[field] for field in (
                     "summary_estimated_tokens", "summary_covered_messages", "summary_covered_through_id",
                     "uncovered_messages", "context_fingerprints", "request_system_chars",
-                    "request_tool_names", "request_attempt", "codex_reply_capture",
+                    "request_tool_names", "request_attempt", "codex_reply_capture", "siwc_transport",
                 ) if field in projection_diagnostics},
                 **{field: chat_usage[field] for field in USAGE_FIELDS},
                 "cache_hit_percent": cache_percent,
