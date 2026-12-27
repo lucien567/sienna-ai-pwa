@@ -7,6 +7,55 @@ import {spawn} from 'node:child_process';
 import {get,createServer} from 'node:http';
 import {once} from 'node:events';
 import {responseBody,chatResponse} from './adapter.mjs';
+import OpenAI from 'openai';
+
+test('SDK serialization preserves the entire stable request and continuation prefix',async()=>{
+  const captured=[];
+  const body={model:'fixture-model',reasoning_effort:'low',messages:[
+    {role:'system',content:'Stable instructions and capability catalog'},
+    {role:'developer',content:[{type:'text',text:'Stable core memory and summary'}]},
+    {role:'user',content:'First question'},
+  ],tools:[{type:'function',function:{name:'home_read_skill',description:'Read a skill',parameters:{type:'object',properties:{}}}}]};
+  async function capture(value) {
+    const client=new OpenAI({apiKey:'synthetic-only',organization:null,project:null,maxRetries:0,logLevel:'off',
+      fetch:async(url,options)=>{
+        captured.push({url:String(url),body:options.body,headers:new Headers(options.headers)});
+        return new Response('data: '+JSON.stringify({type:'response.completed',response:{id:'synthetic-response',output:[]}})+'\n\n',
+          {headers:{'content-type':'text/event-stream'}});
+      }});
+    for await(const event of await client.responses.create(responseBody(value)))assert.equal(event.type,'response.completed');
+  }
+  await capture({...body,_timeout_ms:1000});
+  await capture({...body,_timeout_ms:2000});
+  assert.equal(captured[0].body,captured[1].body);
+  assert.deepEqual([...captured[0].headers],[...captured[1].headers]);
+  assert.equal(captured[0].url,'https://api.openai.com/v1/responses');
+  assert.equal(captured[0].body,JSON.stringify(responseBody(body)));
+  const output=[{type:'reasoning',id:'r',encrypted_content:'synthetic-encrypted'},
+    {type:'function_call',call_id:'c',name:'home.home_read_skill',arguments:'{}'}];
+  await capture({...body,messages:[...body.messages,
+    {role:'assistant',...chatResponse({output}).choices[0].message},
+    {role:'tool',tool_call_id:'c',content:'Actual tool receipt'}]});
+  const initial=JSON.parse(captured[0].body),continued=JSON.parse(captured[2].body);
+  assert.deepEqual(continued.input.slice(0,initial.input.length),initial.input);
+  assert.deepEqual(continued.tools,initial.tools);
+  assert.deepEqual(continued.input.slice(initial.input.length,initial.input.length+2),output);
+  for(const request of captured) {
+    const wire=JSON.parse(request.body);
+    assert.equal(wire.previous_response_id,undefined);
+    assert.equal(wire.prompt_cache_options,undefined);
+    assert.equal(wire._timeout_ms,undefined);
+  }
+});
+
+test('bridge sends cache affinity as a header and keeps it outside model input',async()=>{
+  const dir=await fixture();await run(dir,'models');
+  const body={model:'fixture-model',messages:[{role:'user',content:'Hello'}],_session_id:'synthetic-stable-session'};
+  const result=await run(dir,'infer',body,'session-header');
+  assert.equal(result.code,0);
+  assert.equal(responseBody(body)._session_id,undefined);
+  assert.ok(!JSON.stringify(responseBody(body)).includes('synthetic-stable-session'));
+});
 
 async function fixture({expired=false}={}) {
   const dir=await mkdtemp(join(tmpdir(),'siwc-test-'));

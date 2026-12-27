@@ -97,7 +97,8 @@ async function run() {
     const signal=AbortSignal.timeout(Number.isSafeInteger(body._timeout_ms) && body._timeout_ms > 0 ? body._timeout_ms : OpenAI.DEFAULT_TIMEOUT);
     let completed;
     try {
-      const stream=await client.responses.create(responseBody(body),{signal});
+      const stream=await client.responses.create(responseBody(body),{signal,
+        ...(body._session_id ? {headers:{session_id:body._session_id}} : {})});
       for await(const event of stream) {
         if(event.type==='response.output_text.delta')send({delta:event.delta});
         if(event.response?.usage)send({usage:event.response.usage,model:event.response.model});

@@ -1774,10 +1774,17 @@ class LocalExecutor:
             # Match the SIWC SDK's ten-minute default; background budgets stay intact.
             scope = current_call.get()
             transport_timeout_ms = (600 if scope is None or scope.source == "chat" else _text_transport_timeout()) * 1000
+            # ChatGPT cache affinity uses the Responses session_id header. Keep it
+            # stable across chat turns/tool requests without exposing local IDs.
+            session_context = [str(self.siwc.directory.resolve()), scope.source if scope else "direct",
+                               (scope.conversation_id if scope else None) or job.get("conversation_id")
+                               or job.get("thread_id") or (scope.task_id if scope else uuid.uuid4().hex)]
+            session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(session_context, ensure_ascii=False)))
             if config.get("reasoning_effort"):
                 body["reasoning_effort"] = config["reasoning_effort"]
             def siwc_turn(request_body, delta=None):
-                return self.siwc.run("infer", {**request_body, "_timeout_ms": transport_timeout_ms}, delta)
+                return self.siwc.run("infer", {**request_body, "_timeout_ms": transport_timeout_ms,
+                                               "_session_id": session_id}, delta)
         usage_calls = []
         completed_request = None
 

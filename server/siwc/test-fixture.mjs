@@ -33,6 +33,7 @@ globalThis.fetch=async (url,options={}) => {
     {slug:'future-model',visibility:'hide'},
   ]});
   if(address==='https://api.openai.com/v1/responses') {
+    if(process.env.SIWC_FIXTURE==='session-header' && new Headers(options.headers).get('session_id')!=='synthetic-stable-session')throw new Error('session header missing');
     if(process.env.SIWC_FIXTURE==='connection-error')throw new TypeError('synthetic network failure',{cause:Object.assign(new Error(),{code:'UND_ERR_CONNECT_TIMEOUT'})});
     const body=JSON.parse(options.body);
     if(body.store!==false || body.stream!==true || !Array.isArray(body.input))throw new Error('invalid wire body');

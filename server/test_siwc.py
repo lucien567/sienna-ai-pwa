@@ -44,6 +44,20 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"SIWC_NODE_BIN": "/custom/node"}), patch("pathlib.Path.is_file", return_value=True):
                 self.assertEqual(client.command("login")[0], "/custom/node")
 
+    async def test_cache_session_is_stable_across_turns_and_isolated_by_conversation(self):
+        response = {"choices": [{"message": {"content": "OK"}}], "usage": {"input_tokens": 10, "output_tokens": 1}}
+        sessions = []
+        with patch.object(self.executor.siwc, "run", return_value=response) as run:
+            for conversation in ("main", "main", "another-window"):
+                with call_scope("chat", conversation):
+                    await self.executor.execute(self.job(_allow_local_memory=False))
+                body = run.call_args.args[1]
+                sessions.append(body["_session_id"])
+                self.assertNotIn(sessions[-1], json.dumps(body["messages"]))
+        self.assertEqual(sessions[0], sessions[1])
+        self.assertNotEqual(sessions[0], sessions[2])
+        self.assertNotIn("main", sessions[0])
+
     async def test_settings_expose_catalog_not_credentials_and_keep_other_routes(self):
         settings = await self.executor.settings()
         config = next(item for item in settings if item["provider_id"] == "siwc")
@@ -101,6 +115,7 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["usage"]["requests"], 2)
         self.assertEqual(calls[0]["messages"][0], calls[1]["messages"][0])
         self.assertEqual(calls[0]["tools"], calls[1]["tools"])
+        self.assertEqual(calls[0]["_session_id"], calls[1]["_session_id"])
         with self.storage._database() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM model_call_attempts WHERE provider_id='siwc' AND status='succeeded'").fetchone()[0], 2)
 

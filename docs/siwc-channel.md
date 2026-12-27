@@ -132,7 +132,7 @@ nonce 拒绝、端口占用失败和重新登录替换旧会话。随机端口�
 档位、不改其他渠道或模型输入布局。离线测试覆盖未来动态档位、隐藏/声明不支持
 API 的模型仍可选、参数到达请求、服务端拒绝真实上报，以及非零缓存数的落库。
 
-缓存排查结果：
+上一阶段缓存排查结果（稳定会话头修复前）：
 
 - 最近连续两次 `gpt-6.2-astra` 的原始响应 `input_tokens_details.cached_tokens`
   与 `cache_write_tokens` 都为 0，SQLite 的对应字段也为 0，没有发现解析或统计遗漏。
@@ -153,3 +153,57 @@ API 的模型仍可选、参数到达请求、服务端拒绝真实上报，以�
 
 参考：[Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)、
 [SIWC preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
+
+## SDK 请求核对与会话亲和性修复（2026-12-27）
+
+在 OpenAI JS SDK 7.21.0 的 fetch 边界截获离线合成请求，确认最终序列化请求体
+就是 `JSON.stringify(responseBody(body))`。同一输入跨两个新 SDK 实例的请求体及
+请求头完全相同；内部超时字段没有进入请求体。初始 developer 消息、完整工具定义
+及其顺序在工具续调中保持一致，原始输出和 encrypted reasoning 只追加到历史末尾。
+转换器没有加入时间戳、随机消息 ID 或逐轮变化的缓存字段；未改公共 ModelInput、
+记忆注入、稳定前缀或缓存断点布局。
+
+对照本机 Codex 0.178.0 对应版本的
+[请求构造源码](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/client.rs)：
+Codex 有按会话派生的 `prompt_cache_key`，同时发送稳定的 `session_id` 请求头，
+源码特别说明 ChatGPT 的缓存亲和性来自该请求头。小家 Codex 渠道保留本地 thread，
+通过 RPC 提交历史增量；这不等于云端永久存储。其内部 WebSocket 路径可复用同连接
+的响应，HTTP 路径仍提交所需 input。SIWC 采用 HTTP/SSE，原先既没有这个请求头，
+也没有缓存键；按订阅路由要求不发送 `previous_response_id`，工具续调提交完整历史。
+没有复制 Codex 的专用 endpoint、身份、遥测、工具或线程实现。
+
+使用同一账号、`gpt-6.2-astra`、目录声明支持的 `low` 档位，顺序完成四次合成请求。
+请求正文逐字节相同：18,007 字节，SHA-256 为
+`6ae91482182350053d6dfdedfacee2b0116eb369eb860ef27179b8460298565e`。
+内容为 160 条公开阅读室合成记录，仅要求回答 OK；没有私人聊天、工具或图片。
+只在第 3、4 次加入同一个新生成的 `session_id` 请求头；没有加入缓存键或其他缓存
+参数，没有重试，也没有再次发送已被拒绝的 `prompt_cache_options`。
+
+| 请求 | 稳定 session_id 头 | 输入 token | cached_tokens | cache_write_tokens | 输出 token |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 无 | 4192 | 0 | 0 | 5 |
+| 2 | 无 | 4192 | 0 | 0 | 5 |
+| 3 | 有 | 4192 | 0 | 0 | 5 |
+| 4 | 同第 3 次 | 4192 | 4189 | 0 | 5 |
+
+四次均收到 HTTP 200 和 `response.completed`。实验准备时另有一次使用未受支持的
+`reasoning.effort=none`，在参数校验阶段返回 HTTP 400/unsupported_value，未收到
+完成响应；随后读取本地目录选择受支持档位，才执行上述四次对照。原始合成 usage
+和提交状态保留在手机私有临时证据文件，不提交凭证或正式数据。
+
+对照支持补齐客户端会话亲和性的最小修复：按本地 SIWC 目录、调用来源和会话标识
+派生不含原始标识的稳定 UUID，仅经内部桥接字段送为 `session_id` 请求头。同一聊天
+跨轮、同轮工具续调复用，窗口及调用来源分离；无会话的调用退回本次任务范围，
+预览与正式目录分离。此值不进入模型 input 或工具定义，不新增持久化状态。
+不额外增加 `prompt_cache_key`，也不增加尚未验证支持的参数。
+
+这组小样本确认了当前订阅授权路由能够返回非零缓存命中，且会话头对照后的第二次
+确实命中；不能证明所有旧的零命中都由缺失会话头导致，也不能保证今后每轮命中。
+尤其第 3 次写计数仍为 0、第 4 次却命中，不应把写计数为零解释为服务端绝无缓存。
+已达到修复所需证据，停止进一步推理试错。
+
+`usage` 是实际 token 计数，不是订阅扣额账单。本次没有可用于逐请求核对的订阅扣额
+明细，不能将普通 API 缓存读写价格或折扣乘到订阅额度上，也不承诺按命中比例节省
+订阅额度。实际限额及用量以
+[ChatGPT 用量设置](https://chatgpt.com/settings/usage)为准，见
+[SIWC 用量说明](https://developers.openai.com/siwc/ui-ux-guidelines)。
