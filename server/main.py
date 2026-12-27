@@ -1863,7 +1863,11 @@ async def get_conversation_summary(conversation_id: str):
         item for item in recent_reply_diagnostics()
         if item.get("conversation_id") == conversation_id and item.get("summary_status")
     ), {})
-    return {**summary, "automatic_summary_error": automatic.get("summary_detail") or ""}
+    detail = automatic.get("summary_detail") or ""
+    recovered = bool(detail and summary["updated_at"] > str(automatic.get("recorded_at") or "")
+                     and summary["estimated_summary_tokens"] <= summary["capacity_tokens"]
+                     and (summary["covered_through_message_id"] or 0) >= (automatic.get("summary_covered_through_id") or 0))
+    return {**summary, "automatic_summary_error": detail, "automatic_summary_recovered": recovered}
 
 
 @app.put("/relay/app/conversations/{conversation_id}/summary/preferences")

@@ -1489,6 +1489,25 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             result = await get_conversation_summary("main")
         self.assertIn("保存失败", result["automatic_summary_error"])
 
+    async def test_summary_distinguishes_old_error_from_current_recovery(self):
+        from server.main import get_conversation_summary
+        diagnostic = {"conversation_id": "main", "summary_status": "validation_failed",
+                      "summary_detail": "本次整理未达到累计容量", "recorded_at": "2026-12-27T17:10:56Z",
+                      "summary_covered_through_id": 2857}
+        summary = {"updated_at": "2026-12-27T17:12:55Z", "estimated_summary_tokens": 24893,
+                   "capacity_tokens": 25000, "covered_through_message_id": 2857}
+        with patch("server.main.recent_reply_diagnostics", return_value=[diagnostic]):
+            with patch("server.main._summary_public", return_value=summary):
+                result = await get_conversation_summary("main")
+            self.assertTrue(result["automatic_summary_recovered"])
+            self.assertEqual(result["automatic_summary_error"], diagnostic["summary_detail"])
+            for changed in ({"estimated_summary_tokens": 26000},
+                            {"updated_at": "2026-12-27T17:09:00Z"},
+                            {"covered_through_message_id": 2542}):
+                with patch("server.main._summary_public", return_value={**summary, **changed}):
+                    result = await get_conversation_summary("main")
+                self.assertFalse(result["automatic_summary_recovered"])
+
     async def test_regeneration_previews_original_messages_without_overwriting_until_confirmed(self):
         from server.main import (
             SummaryContentEdit, compress_conversation_summary,

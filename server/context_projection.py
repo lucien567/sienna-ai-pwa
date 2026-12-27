@@ -19,6 +19,7 @@ from server.summary_settings import DEFAULT_SUMMARY_SETTINGS, normalize_summary_
 
 
 _LOG = logging.getLogger(__name__)
+_AUDIT_LOG = logging.getLogger("uvicorn.error.context_projection")
 _ALLOWED_KINDS = {"active", "open", "decision", "correction"}
 _MAX_CAPSULE_TOKENS = 2_000
 _MESSAGE_OVERHEAD = 8
@@ -35,6 +36,7 @@ class SummaryRequest:
     target_tokens: int = 3_000
     length_budget: int | None = None
     compacting: bool = False
+    capacity_budget: int | None = None
 
     @property
     def output_budget(self) -> int:
@@ -52,6 +54,7 @@ class ProjectionResult:
     history_notice: str = ""
     covered_through_message_id: int | None = None
     loaded_summary_range: tuple[int, int] | None = None
+    compaction_events: tuple[dict, ...] = ()
 
 
 class SummaryProblem(Exception):
@@ -357,6 +360,7 @@ def fallback_context(
     detail: str = "",
     *, settings: dict | None = None,
     state_to_persist: dict | None = None,
+    compaction_events: tuple[dict, ...] = (),
 ) -> ProjectionResult:
     options = normalize_summary_settings(settings)
     segments = valid_summary_segments(messages, valid_state)
@@ -385,9 +389,18 @@ def fallback_context(
     if len(tail) < len(uncovered) or len(selected) < len(segments):
         notice = "本轮历史超过摘要或原文容量预算，较早的部分历史未加载；原始聊天及已保存摘要仍保留。"
         detail = "\n".join(filter(None, (detail, notice)))
+    if compaction_events or notice:
+        _AUDIT_LOG.info("Summary injection %s", json.dumps({
+            "conversation_id": messages[-1]["conversation_id"] if messages else None,
+            "message_id": messages[-1]["id"] if messages else None,
+            "stored_tokens": estimate_text_tokens(capsule_as_text(joined_capsule(segments))),
+            "loaded_tokens": estimate_text_tokens(capsule_as_text(joined_capsule(selected))),
+            "loaded_range": [selected[0]["start_message_id"], selected[-1]["end_message_id"]] if selected else None,
+            "stored_segments": len(segments), "loaded_segments": len(selected),
+        }, ensure_ascii=False))
     return ProjectionResult(joined_capsule(selected), tail, state_to_persist, "fallback", status, detail,
                             notice, covered or None,
-                            (selected[0]["start_message_id"], selected[-1]["end_message_id"]) if selected else None)
+                            (selected[0]["start_message_id"], selected[-1]["end_message_id"]) if selected else None, compaction_events)
 
 
 def background_context(
@@ -480,6 +493,7 @@ async def project_context(
     current_state = summary_state(segments, updated_at=(stored_state or {}).get("updated_at"),
                                   pending=(stored_state or {}).get("pending_through_message_id")) if segments else None
     saved_state = None
+    compaction_events = []
     target = options["target_tokens"]
     capacity = options["capacity_tokens"]
     safety = options["output_safety_tokens"]
@@ -497,41 +511,80 @@ async def project_context(
                               length_budget=safety, compacting=compacting)
 
     async def compact(pending):
-        # Reclaim only the needed oldest prefix. Each successful replacement
-        # is committed before any further model call; failed replacements leave
-        # every original fragment intact.
-        compacted_through = 0
-        while estimate_text_tokens(capsule_as_text(joined_capsule(segments))) > capacity:
+        # At most three distinct, expanding prefixes. Preserve useful partial
+        # progress, but only report success when the entire summary fits.
+        attempted_through = 0
+        original_segments = list(segments)
+        for attempt in range(3):
             total = estimate_text_tokens(capsule_as_text(joined_capsule(segments)))
-            excess = total - capacity
+            if total <= capacity:
+                return
             selected = []
             request = None
-            for segment in segments:
-                proposed = [*selected, segment]
-                text = joined_capsule(proposed)
+            outside_tokens = 0
+            for count in range(1, len(segments) + 1):
+                prefix = segments[:count]
+                if prefix[-1]["end_message_id"] <= attempted_through:
+                    continue
+                # Rescue from the original evidence, not a summary of the
+                # previous attempt's already shortened text.
+                evidence_prefix = [part for part in original_segments
+                                   if part["end_message_id"] <= prefix[-1]["end_message_id"]]
+                text = joined_capsule(evidence_prefix)
                 size = estimate_text_tokens(capsule_as_text(text))
-                desired = max(1, min(target, size - excess, size // 2))
-                revision = joined_capsule([{"capsule": part["manual_revision"]} for part in proposed if "manual_revision" in part])
-                candidate = request_for([], compacting=True, previous=text, revision=revision, desired=desired,
-                                        end=segment["end_message_id"])
+                suffix = segments[count:]
+                outside = estimate_text_tokens(capsule_as_text(joined_capsule(suffix)))
+                # A separator costs at most one estimated token. Reserve it
+                # instead of assuming per-fragment token counts are additive.
+                available = capacity - outside - bool(suffix)
+                desired = min(target, max(1, available * 9 // 10), max(1, size // 2))
+                if available < min(target, max(1, capacity // 4)):
+                    # Avoid demanding a near-empty note merely to hit capacity.
+                    # A bounded partial step may make a larger prefix fit next.
+                    desired = min(target, max(1, size // 2))
+                revision = joined_capsule([{"capsule": part["manual_revision"]}
+                                          for part in evidence_prefix if "manual_revision" in part])
+                candidate = SummaryRequest(text, [], prefix[-1]["end_message_id"], False,
+                    manual_revision=revision, target_tokens=desired, length_budget=safety,
+                    compacting=True, capacity_budget=max(0, available))
                 if not summary_prompt_fits(candidate, options, additional_prompt, input_scale):
                     break
-                selected, request = proposed, candidate
-                if size >= excess + min(target, max(1, capacity // 4)):
+                selected, request, outside_tokens = prefix, candidate, outside
+                if available >= target and size >= 2 * desired:
                     break
             if not selected:
-                raise SummaryProblem("validation_failed", "较早摘要片段超过单次整理预算，已保留原摘要", reason="input_budget")
-            if selected[-1]["end_message_id"] <= compacted_through:
-                raise SummaryProblem("validation_failed", "本次较早摘要已整理，仍超过累计容量；已保留整理成果")
-            result = await generate_summary(request, summarize, indexed, conversation_id)
-            revision = request.manual_revision
-            replacement = summary_segment(selected[0]["start_message_id"], selected[-1]["end_message_id"],
-                                          result, manual_revision=revision)
-            proposed = [replacement, *segments[len(selected):]]
-            if estimate_text_tokens(capsule_as_text(joined_capsule(proposed))) >= total:
-                raise SummaryProblem("validation_failed", "较早摘要整理未缩短内容，已保留原片段")
-            persist(proposed, pending)
-            compacted_through = selected[-1]["end_message_id"]
+                raise SummaryProblem("validation_failed", "本次已停止重复整理，无法在单次输入预算内扩大范围；已保留摘要及整理成果")
+            attempted_through = selected[-1]["end_message_id"]
+            event = {"conversation_id": conversation_id, "attempt": attempt + 1, "before_tokens": total,
+                     "selected_range": [selected[0]["start_message_id"], attempted_through],
+                     "outside_tokens": outside_tokens, "capacity_tokens": capacity,
+                     "replacement_budget": request.capacity_budget, "target_tokens": request.target_tokens,
+                     "after_tokens": total, "outcome": "failed"}
+            try:
+                result = await generate_summary(request, summarize, indexed, conversation_id)
+                replacement = summary_segment(selected[0]["start_message_id"], attempted_through,
+                                              result, manual_revision=request.manual_revision)
+                proposed = [replacement, *segments[len(selected):]]
+                after = estimate_text_tokens(capsule_as_text(joined_capsule(proposed)))
+                event["result_tokens"] = replacement["estimated_tokens"]
+                if after < total:
+                    persist(proposed, pending)
+                    event["after_tokens"] = after
+                    event["outcome"] = "converged" if after <= capacity else "partial"
+                else:
+                    event["outcome"] = "not_shorter"
+            except SummaryProblem as error:
+                event["error"] = str(error)
+                # Only an overlong output can benefit from a larger evidence
+                # range; do not retry transport, evidence or persistence errors.
+                if error.reason != "output_budget":
+                    raise
+            finally:
+                compaction_events.append(event)
+                _AUDIT_LOG.info("Summary compaction %s", json.dumps(event, ensure_ascii=False))
+            if event["outcome"] == "converged":
+                return
+        raise SummaryProblem("validation_failed", "本次整理未完全达到累计容量，已达到有限补救次数；已保留原始聊天、摘要及成功整理成果")
 
     try:
         # Migrate lazily without a model call, including human-edited legacy text.
@@ -542,16 +595,16 @@ async def project_context(
         enabled = force or options["enabled"]
         pending = (current_state or {}).get("pending_through_message_id")
         if not enabled:
-            result = fallback_context(messages, current_state, "disabled", settings=options, state_to_persist=saved_state)
+            result = fallback_context(messages, current_state, "disabled", settings=options, state_to_persist=saved_state, compaction_events=tuple(compaction_events))
             return ProjectionResult(result.capsule, result.tail, saved_state, "fallback" if result.history_notice else "plain",
-                                    "disabled", result.summary_detail, result.history_notice, result.covered_through_message_id, result.loaded_summary_range)
+                                    "disabled", result.summary_detail, result.history_notice, result.covered_through_message_id, result.loaded_summary_range, result.compaction_events)
         if not repair_needed and estimate_text_tokens(capsule_as_text(joined_capsule(segments))) > capacity:
             await compact(pending)
         if not (force or pending or summary_working_tokens(uncovered) >= options["trigger_tokens"]):
-            result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
+            result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state, compaction_events=tuple(compaction_events))
             return ProjectionResult(result.capsule, result.tail, saved_state, "incremental" if saved_state else "plain",
                                     "generated" if saved_state else "not_needed", result.summary_detail,
-                                    result.history_notice, result.covered_through_message_id, result.loaded_summary_range)
+                                    result.history_notice, result.covered_through_message_id, result.loaded_summary_range, result.compaction_events)
         tail = messages[-_tail_length(units, options["recent_tokens"]):]
         if repair_needed:
             segments = safe_segments
@@ -559,7 +612,7 @@ async def project_context(
             uncovered = [row for row in messages if row["id"] > covered]
         evidence = [row for row in uncovered if row["id"] < tail[0]["id"]]
         if not evidence:
-            return fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
+            return fallback_context(messages, current_state, settings=options, state_to_persist=saved_state, compaction_events=tuple(compaction_events))
         pending = evidence[-1]["id"]
         chunks = plan_summary_chunks(evidence, options, additional_prompt, input_scale)
         for chunk in chunks:
@@ -572,8 +625,8 @@ async def project_context(
     except SummaryProblem as error:
         _LOG.warning("Context projection failed: %s", error.status)
         return fallback_context(messages, current_state, error.status, str(error), settings=options,
-                                state_to_persist=saved_state)
-    result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
+                                state_to_persist=saved_state, compaction_events=tuple(compaction_events))
+    result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state, compaction_events=tuple(compaction_events))
     return ProjectionResult(result.capsule, result.tail, saved_state, "incremental" if saved_state else "plain",
                             "generated" if saved_state else "not_needed", result.summary_detail,
-                            result.history_notice, result.covered_through_message_id, result.loaded_summary_range)
+                            result.history_notice, result.covered_through_message_id, result.loaded_summary_range, result.compaction_events)

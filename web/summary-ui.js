@@ -236,7 +236,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     extra.disabled = false;
     extraSave.disabled = false;
     status.textContent = data.automatic_summary_error
-      ? "最近自动摘要：" + data.automatic_summary_error
+      ? (data.automatic_summary_recovered ? "历史自动摘要异常（当前已恢复）：" : "最近自动摘要：") + data.automatic_summary_error
       : "";
     source.textContent = data.covered_through_message_id
       ? "原始消息 #" + data.source_start_message_id + "–#" + data.covered_through_message_id

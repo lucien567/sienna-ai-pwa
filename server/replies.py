@@ -727,6 +727,7 @@ class ReplyCoordinator:
                 "input_chars": projection_diagnostics.get("input_chars"),
                 "estimated_input_tokens": projection_diagnostics.get("estimated_input_tokens"),
                 **{field: projection_diagnostics[field] for field in (
+                    "summary_compactions", "summary_loaded_range", "history_notice",
                     "summary_estimated_tokens", "summary_covered_messages", "summary_covered_through_id",
                     "uncovered_messages", "context_fingerprints", "request_system_chars",
                     "request_tool_names", "request_attempt", "codex_reply_capture", "siwc_transport",

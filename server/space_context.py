@@ -695,6 +695,8 @@ class SpaceContinuity:
             serialized = serialize_model_input(model_input)
             diagnostics_observer({
                 "projection_mode": projection.mode,
+                "summary_compactions": list(projection.compaction_events),
+                "summary_loaded_range": projection.loaded_summary_range,
                 "summary_status": summary_status,
                 "summary_detail": projection.summary_detail,
                 "summary_estimated_tokens": estimate_text_tokens(capsule_as_text(model_input.capsule)),

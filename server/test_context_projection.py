@@ -543,6 +543,66 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.state_to_persist["segments"][0]["estimated_tokens"], 5999)
         self.assertTrue(result.history_notice)
 
+    async def test_incident_capacity_converges_by_expanding_prefix(self):
+        sizes = [3117, 724, 3365, 3549, 2077, 4791, 4336, 2871, 4194]
+        segments = [summary_segment(i * 2 + 1, i * 2 + 2, {"text": "界" * size})
+                    for i, size in enumerate(sizes)]
+        saved, calls = [], []
+        async def summarize(request):
+            calls.append(request)
+            if len(calls) == 1:
+                self.assertEqual(request.proposed_covered_through_message_id, 6)
+                self.assertEqual(request.capacity_budget, 3176)
+                self.assertLessEqual(request.target_tokens, request.capacity_budget)
+                return "略" * 4000  # Shorter, valid, but not enough capacity.
+            self.assertGreater(request.proposed_covered_through_message_id, 6)
+            self.assertEqual(capsule_as_text(request.previous_capsule).count("略"), 0)
+            self.assertEqual(saved[-1]["segments"][0]["estimated_tokens"], 4000)
+            return "接续" * 1500
+        result = await project_context(history(19, 100), summary_state(segments), summarize,
+                                       checkpoint=saved.append)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result.summary_status, "generated")
+        self.assertLessEqual(estimate_text_tokens(capsule_as_text(result.capsule)), 25000)
+        self.assertEqual([e["outcome"] for e in result.compaction_events], ["partial", "converged"])
+        self.assertEqual(result.compaction_events[0]["before_tokens"], 29032)
+        self.assertEqual(result.loaded_summary_range, (1, 18))
+        self.assertEqual(saved[-1]["segments"][-1], segments[-1])
+
+    async def test_nonshrinking_results_expand_but_have_bounded_cost(self):
+        segments = [summary_segment(i, i+1, {"text": "旧" * 4000}) for i in (1, 3, 5, 7, 9)]
+        calls = []
+        async def summarize(request):
+            calls.append(request)
+            return capsule_as_text(request.previous_capsule)
+        result = await project_context(history(11, 100), summary_state(segments), summarize,
+                                       settings={"capacity_tokens": 16000})
+        self.assertEqual(len(calls), 3)
+        ends = [r.proposed_covered_through_message_id for r in calls]
+        self.assertEqual(ends, sorted(set(ends)))
+        self.assertEqual(result.summary_status, "validation_failed")
+        self.assertEqual(len(result.compaction_events), 3)
+        self.assertTrue(result.history_notice)
+        self.assertEqual(result.covered_through_message_id, 10)
+
+    async def test_failed_rescue_keeps_checkpoint_and_manual_corrections(self):
+        segments = [summary_segment(i, i+1, {"text": "旧" * 4000}) for i in (1, 3, 5)]
+        segments[0]["manual_revision"] = {"text": "人工纠正"}
+        saved, calls = [], []
+        async def summarize(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return "略" * 7000
+            raise TimeoutError()
+        result = await project_context(history(7, 100), summary_state(segments), summarize,
+                                       settings={"capacity_tokens": 10000}, checkpoint=saved.append)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result.summary_status, "model_failed")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["segments"][0]["estimated_tokens"], 7000)
+        self.assertEqual(saved[0]["segments"][0]["manual_revision"], {"text": "人工纠正"})
+        self.assertEqual(result.loaded_summary_range, (5, 6))
+
     async def test_consecutive_user_messages_stay_with_the_reply(self):
         messages = history(count=7, chars=2_000)
         messages[3]["role"] = "user"
