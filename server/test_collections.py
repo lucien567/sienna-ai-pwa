@@ -81,6 +81,7 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
         picture = io.BytesIO()
         Image.new("RGB", (480, 360), "orange").save(picture, "PNG")
         path = work_thumbnail_path(self.storage, item["id"], item["sha256"])
+        self.assertEqual(path.parent.name, "collection-thumbnails-v2")
         self.assertFalse(path.exists())  # Historical work is filled on demand.
         saved = save_work_thumbnail(self.storage, item["id"], item["sha256"], picture.getvalue())
         self.assertIn(item["sha256"], saved["url"])
@@ -88,6 +89,13 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(preview.size, (480, 360))
         with self.storage._database() as db:
             self.assertEqual(db.execute("SELECT data FROM collection_images WHERE id=?", (item["id"],)).fetchone()[0], original)
+        portrait = io.BytesIO()
+        Image.new("RGBA", (320, 800), (50, 80, 100, 0)).save(portrait, "PNG")
+        save_work_thumbnail(self.storage, item["id"], item["sha256"], portrait.getvalue())
+        with Image.open(path) as preview:
+            self.assertEqual(preview.size, (320, 800))
+            self.assertEqual(preview.mode, "RGBA")
+        self.assertIn("preview=3", saved["url"])
         for key, content in [("stale", picture.getvalue()), (item["sha256"], b"<script>bad</script>"),
                              (item["sha256"], b"x" * (512 * 1024 + 1))]:
             with self.assertRaises(ValueError):

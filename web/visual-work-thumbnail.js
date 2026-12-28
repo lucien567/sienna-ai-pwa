@@ -1,6 +1,47 @@
+// Measure painted content rather than the viewport or blank layout wrappers.
+// Keep designed panels (including their padding), text, media and decorations.
+export function visualWorkBounds(doc, styleOf) {
+  const boxes=[];
+  const add=rect=>{
+    if(rect.width>0&&rect.height>0&&[rect.left,rect.top,rect.right,rect.bottom].every(Number.isFinite))boxes.push(rect);
+  };
+  const transparent=value=>!value||value==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(value);
+  function visit(node){
+    if(node.nodeType===3){
+      if(!node.textContent.trim())return;
+      const range=doc.createRange();range.selectNodeContents(node);
+      for(const rect of range.getClientRects())add(rect);
+      return;
+    }
+    if(node.nodeType!==1||["script","style","link","meta","head"].includes(node.localName))return;
+    const style=styleOf(node);
+    if(style.display==="none"||style.visibility==="hidden"||Number(style.opacity)===0)return;
+    const rect=node.getBoundingClientRect();
+    const viewport=rect.width>=doc.documentElement.clientWidth&&rect.height>=doc.documentElement.clientHeight;
+    const media=["svg","img","canvas","video","input","button","select","textarea"].includes(node.localName);
+    const painted=!transparent(style.backgroundColor)||style.backgroundImage!=="none"||style.boxShadow!=="none"||
+      ["Top","Right","Bottom","Left"].some(side=>parseFloat(style["border"+side+"Width"])>0&&
+        style["border"+side+"Style"]!=="none"&&!transparent(style["border"+side+"Color"]));
+    // The outer page background stays in the render, but cannot dictate its crop.
+    if(media||(!["html","body"].includes(node.localName)&&!viewport&&painted))add(rect);
+    for(const pseudo of ["::before","::after"]){
+      const generated=styleOf(node,pseudo);
+      if(generated.content&&!["none","normal","\"\""].includes(generated.content))add(rect);
+    }
+    if(media)return;
+    for(const child of node.childNodes)visit(child);
+  }
+  visit(doc.body);
+  if(!boxes.length)return {x:0,y:0,width:doc.documentElement.clientWidth,height:doc.documentElement.clientHeight};
+  const left=Math.floor(Math.min(...boxes.map(box=>box.left)))-8;
+  const top=Math.floor(Math.min(...boxes.map(box=>box.top)))-8;
+  return {x:left,y:top,width:Math.ceil(Math.max(...boxes.map(box=>box.right)))+8-left,
+    height:Math.ceil(Math.max(...boxes.map(box=>box.bottom)))+8-top};
+}
+
 // Capture runs inside the existing opaque-origin work sandbox. Only raster PNG
 // leaves it; the parent never gains DOM access or evaluates serialized markup.
-function installThumbnailCapture(token) {
+function installThumbnailCapture(token, measureBounds) {
   const send = parent.postMessage.bind(parent);
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const forbidden = new Set(["script", "style", "link", "meta", "iframe", "object", "embed", "audio", "video"]);
@@ -59,12 +100,23 @@ function installThumbnailCapture(token) {
   addEventListener("load", async () => {
     try {
       await delay(800); // Let inline scripts draw their initial scene.
+      const bounds = measureBounds(document, getComputedStyle);
+      const scale = Math.min(1, 480 / bounds.width, 960 / bounds.height);
+      const width = Math.max(16, Math.round(bounds.width * scale));
+      const height = Math.max(16, Math.round(bounds.height * scale));
       stage = "clone";
       const root = clone(document.documentElement);
       root.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+      root.style.overflow = "visible";
+      const body = root.querySelector("body");
+      if(body)body.style.overflow = "visible";
       const markup = new XMLSerializer().serializeToString(root);
       if (markup.length > 2000000) throw Error("snapshot size");
-      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><foreignObject width="100%" height="100%">' + markup + '</foreignObject></svg>';
+      // Preserve the original 800×600 layout. Moving the SVG viewBox frames
+      // centered/offset content without relaying it out or stretching it.
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height +
+        '" viewBox="' + bounds.x + ' ' + bounds.y + ' ' + bounds.width + ' ' + bounds.height +
+        '"><foreignObject width="800" height="' + Math.max(600, bounds.y + bounds.height) + '" overflow="visible">' + markup + '</foreignObject></svg>';
       stage = "decode";
       const image = new Image();
       await new Promise((resolve, reject) => {
@@ -73,10 +125,13 @@ function installThumbnailCapture(token) {
         image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
       });
       const canvas = document.createElement("canvas");
-      canvas.width = 480; canvas.height = 360;
+      canvas.width = width; canvas.height = height;
       const context = canvas.getContext("2d");
-      context.fillStyle = "#fff"; context.fillRect(0, 0, 480, 360);
-      context.drawImage(image, 0, 0, 480, 360);
+      // Retain the work's own page background, including transparent artwork.
+      const pageStyle = getComputedStyle(document.body);
+      context.fillStyle = pageStyle.backgroundColor;
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
       stage = "encode";
       const png = canvas.toDataURL("image/png");
       if (png.length > 700000) throw Error("snapshot size");
@@ -88,7 +143,7 @@ function installThumbnailCapture(token) {
 }
 
 export function visualThumbnailScript(token) {
-  return "(" + installThumbnailCapture.toString() + ")(" + JSON.stringify(token) + ");";
+  return "(" + installThumbnailCapture.toString() + ")(" + JSON.stringify(token) + "," + visualWorkBounds.toString() + ");";
 }
 
 export function captureVisualWorkThumbnail(work, createFrame, {signal} = {}) {

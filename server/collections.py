@@ -324,7 +324,7 @@ def work_thumbnail_path(storage, ident, key):
         row = image_row(db, ident)
     if row["mime"] != WORK_MIMES["html-work"] or key != row["sha256"]:
         raise ValueError("作品预览版本已失效")
-    return Path(storage.path).parent / "collection-thumbnails-v1" / f"{row['id']}-{key}.png"
+    return Path(storage.path).parent / "collection-thumbnails-v2" / f"{row['id']}-{key}.png"
 
 
 def save_work_thumbnail(storage, ident, key, data):
@@ -337,8 +337,8 @@ def save_work_thumbnail(storage, ident, key, data):
                 raise ValueError("作品预览须为小尺寸 PNG 图片")
             image.verify()
         with Image.open(io.BytesIO(data)) as image:
-            image = image.convert("RGB")
-            image.thumbnail((480, 360))
+            image = image.convert("RGBA")
+            image.thumbnail((480, 960))
             output = io.BytesIO()
             image.save(output, "PNG")
     except (OSError, SyntaxError, Image.DecompressionBombError) as error:
@@ -353,7 +353,7 @@ def save_work_thumbnail(storage, ident, key, data):
     finally:
         if temporary and os.path.exists(temporary):
             os.unlink(temporary)
-    return {"url": f"/relay/app/collections/thumbnail/{ident}?key={key}"}
+    return {"url": f"/relay/app/collections/thumbnail/{ident}?key={key}&preview=3"}
 
 
 def image_bytes(storage, ident, thumbnail=False):

@@ -423,6 +423,7 @@ function go(view,detail={}){
   if(view===currentView()&&renderedView===view&&(!Object.keys(detail).length||(view==="settings"&&detail.category===activeSettingsCategory)||(view==="memory"&&detail.page===memoryPage)))return;
   const page={view,...detail};
   if(view==="settings")Object.assign(page,{category:detail.category??"",kind:detail.kind??modelManagerKind,mode:detail.mode??"use",returnView:detail.returnView??currentView()});
+  if(view==="collection")Object.assign(page,{exitDepth:currentHomeEntry()?.depth??0,returnView:currentView()});
   if(view==="memory")Object.assign(page,{page:detail.page??"overview",returnView:detail.returnView??currentView()});
   pushHomeEntry(page);showView();
 }

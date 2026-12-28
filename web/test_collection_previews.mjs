@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import {captureVisualWorkThumbnail} from "./visual-work-thumbnail.js";
+import {captureVisualWorkThumbnail,visualWorkBounds} from "./visual-work-thumbnail.js";
 
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -45,7 +45,7 @@ function gallery({cached=false,custom=false,fail=false}={}){
   const captures=[],uploads=[],releases=[],failures=[],imageUrls=[];
   let active=0,maxActive=0;
   class Element{
-    constructor(tag){this.tag=tag;this.children=[];this.isConnected=true;}
+    constructor(tag){this.classList={add(){}};this.tag=tag;this.children=[];this.isConnected=true;}
     append(...nodes){this.children.push(...nodes);}
     replaceChildren(...nodes){this.children=[...nodes];}
     set src(url){this.url=url;imageUrls.push(url);queueMicrotask(()=>{
@@ -54,8 +54,8 @@ function gallery({cached=false,custom=false,fail=false}={}){
     });}
     setAttribute(){}
   }
-  const document={querySelector:()=>({}),createElement:tag=>new Element(tag)};
-  const context=vm.createContext({document,AbortController,API:"/relay",atob,Uint8Array,
+  const document={querySelector:()=>({dispatchEvent(){}}),createElement:tag=>new Element(tag)};
+  const context=vm.createContext({document,Event,AbortController,API:"/relay",atob,Uint8Array,
     currentView:()=>"collection",auth:()=>({}),createVisualWorkFrame(){},
     captureVisualWorkThumbnail:async(work)=>{
       captures.push(work.source);active++;maxActive=Math.max(active,maxActive);
@@ -116,4 +116,24 @@ test("cached and user covers avoid rendering; failed capture keeps placeholder",
   g.context.collectionWorkCover({id:1,kind:"html-work"});
   await settle();
   assert.equal(g.captures.length,1); // No failure loop during this session.
+});
+
+
+test("framing excludes blank viewport wrappers, retains panels, negative offsets and tall content",()=>{
+  const rect=(x,y,width,height)=>({left:x,top:y,right:x+width,bottom:y+height,width,height});
+  const style={opacity:"1",display:"block",visibility:"visible",backgroundColor:"rgba(0, 0, 0, 0)",backgroundImage:"none",boxShadow:"none"};
+  const element=(localName,box,children=[],extra={})=>({nodeType:1,localName,childNodes:children,
+    getBoundingClientRect:()=>box,style:{...style,...extra}});
+  const text={nodeType:3,textContent:"Artwork"};
+  const canvas=element("canvas",rect(-30,700,420,800));
+  const panel=element("section",rect(150,200,500,300),[text],{backgroundColor:"#fff"});
+  const wrapper=element("main",rect(0,0,800,600),[panel]);
+  const doc={documentElement:{clientWidth:800,clientHeight:600},body:element("body",rect(0,0,800,600),[wrapper]),
+    createRange:()=>({selectNodeContents(){},getClientRects:()=>[rect(190,240,60,20)]})};
+  const styleOf=(node,pseudo)=>pseudo?{content:"none"}:node.style;
+  assert.deepEqual(visualWorkBounds(doc,styleOf),{x:142,y:192,width:516,height:316});
+  wrapper.childNodes.push(canvas);
+  assert.deepEqual(visualWorkBounds(doc,styleOf),{x:-38,y:192,width:696,height:1316});
+  wrapper.childNodes=[text];
+  assert.deepEqual(visualWorkBounds(doc,styleOf),{x:182,y:232,width:76,height:36});
 });

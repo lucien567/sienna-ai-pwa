@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "9357974907955212170";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=9357974907955212170";
-import { createSummaryUi } from "./summary-ui.js?v=9357974907955212170";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9357974907955212170";
-import { renderMarkdown } from "./markdown.js?v=9357974907955212170";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=9357974907955212170";
-import { createReadingRoom } from "./reading.js?v=9357974907955212170";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9357974907955212170";
-import { createVoiceSettings } from "./voice-settings.js?v=9357974907955212170";
-import { installSelectSheet } from "./select-sheet.js?v=9357974907955212170";
+const FRONTEND_BUILD = "2079879642783994591";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=2079879642783994591";
+import { createSummaryUi } from "./summary-ui.js?v=2079879642783994591";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2079879642783994591";
+import { renderMarkdown } from "./markdown.js?v=2079879642783994591";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2079879642783994591";
+import { createReadingRoom } from "./reading.js?v=2079879642783994591";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2079879642783994591";
+import { createVoiceSettings } from "./voice-settings.js?v=2079879642783994591";
+import { installSelectSheet } from "./select-sheet.js?v=2079879642783994591";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -567,6 +567,7 @@ function go(view,detail={}){
   if(view===currentView()&&renderedView===view&&(!Object.keys(detail).length||(view==="settings"&&detail.category===activeSettingsCategory)||(view==="memory"&&detail.page===memoryPage)))return;
   const page={view,...detail};
   if(view==="settings")Object.assign(page,{category:detail.category??"",kind:detail.kind??modelManagerKind,mode:detail.mode??"use",returnView:detail.returnView??currentView()});
+  if(view==="collection")Object.assign(page,{exitDepth:currentHomeEntry()?.depth??0,returnView:currentView()});
   if(view==="memory")Object.assign(page,{page:detail.page??"overview",returnView:detail.returnView??currentView()});
   pushHomeEntry(page);showView();
 }
@@ -579,7 +580,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=9357974907955212170";
+import { createMindUI } from "./mind-ui.js?v=2079879642783994591";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -9075,12 +9076,32 @@ function collectionDisplayTitle(item){
   if(/^(?:[a-f\d]{16,}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|\d{8,}|(?:image|img|photo|picture|attachment|generated|图片|图像|生成图片)[\s_-]*\d[\w-]*)$/i.test(title))return "";
   return title;
 }
-function collectionGo(albumId,imageId=null,kind=collectionPage.kind){
-  go("collection",{albumId,imageId,kind,scroll:0});
+function collectionGo(albumId,imageId=null,kind=collectionPage.kind,{replace=false}={}){
+  if(currentView()!=="collection"){
+    go("collection",{albumId,imageId,kind,scroll:0,listReturn:!!imageId});
+    return;
+  }
+  settleSurfaceTransition();
+  pushHomeEntry({view:"collection",albumId,imageId,kind,scroll:0,
+    exitDepth:collectionPage.exitDepth,returnView:collectionPage.returnView},{replace});
+  showView();
 }
 function collectionBack(){
-  navigationBack(()=>collectionPage.imageId?collectionGo(collectionPage.albumId):
-    collectionPage.albumId?collectionGo(null):go("home"));
+  if(collectionPage.imageId&&collectionPage.listReturn){
+    collectionGo(collectionPage.albumId,null,collectionPage.kind,{replace:true});
+    return;
+  }
+  if(collectionPage.imageId||collectionPage.albumId){
+    navigationBack(()=>collectionGo(collectionPage.imageId?collectionPage.albumId:null));
+    return;
+  }
+  if(closeTopHomeDialog())return;
+  settleSurfaceTransition();
+  const entry=currentHomeEntry();
+  const steps=(entry?.depth??0)-collectionPage.exitDepth;
+  if(steps>0){rememberHomeEntry();window.history.go(-steps);return;}
+  fallbackNavigation=true;
+  try{go(collectionPage.returnView||"home");}finally{fallbackNavigation=false;}
 }
 document.querySelector("#collectionBack").onclick=collectionBack;
 
@@ -9090,7 +9111,7 @@ async function renderCollection(entry){
   collectionThumbnailObserver?.disconnect();
   collectionThumbnailTried.clear();
   const serial=++collectionRenderId;
-  collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
+  collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",listReturn:entry?.listReturn??false,exitDepth:entry?.exitDepth??Math.max(0,(entry?.depth??0)-1),returnView:entry?.returnView??"home",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
   const page={...collectionPage};
   if(!collectionContent.children.length)collectionContent.append(collectionNode("p","正在读取收藏…","muted"));
   try{
@@ -9188,7 +9209,7 @@ async function renderCollection(entry){
           for(const item of result.items){
             if(page.kind==="image")collectionVisiblePhotos.push(item);
             const day=page.kind==="work"?"作品":new Date(item.created_at).toLocaleDateString("zh-CN");
-            if(day!==date){date=day;grid=collectionNode("div","",page.kind==="work"?"collection-grid collection-work-grid":"collection-photo-grid");listing.append(collectionNode("h2",day),grid);}
+            if(day!==date){date=day;grid=collectionNode("div","",page.kind==="work"?"collection-photo-grid collection-work-grid":"collection-photo-grid");listing.append(collectionNode("h2",day),grid);}
             const card=collectionButton("",()=>page.kind==="work"?collectionGo(album?.id??null,item.id,page.kind):openImageViewer(item.url,item.name,collectionVisiblePhotos.map(photo=>photo.url),collectionVisiblePhotos.findIndex(photo=>photo.id===item.id),collectionVisiblePhotos.slice()),"collection-card");
             card.append(page.kind==="work"?collectionWorkCover(item):collectionImage(item.id,item.name));
             const title=collectionDisplayTitle(item);
@@ -9218,7 +9239,18 @@ async function renderCollection(entry){
     }
     if(serial!==collectionRenderId||currentView()!=="collection")return;
     collectionContent.replaceChildren(body);
-    views.collection.scrollTop=page.scroll;
+    // Images can acquire their height after the list is restored. Continue
+    // restoring only while the user has not moved away from our last position.
+    let restoredScroll=0;
+    const restoreScroll=()=>{
+      if(serial!==collectionRenderId||views.collection.scrollTop!==restoredScroll)return;
+      views.collection.scrollTop=page.scroll;
+      restoredScroll=views.collection.scrollTop;
+    };
+    views.collection.scrollTop=0;
+    restoreScroll();
+    for(const event of ["load","collection-preview-ready"])
+      collectionContent.addEventListener(event,restoreScroll,{capture:true,signal:collectionThumbnailAbort.signal});
   }catch(error){
     if(serial===collectionRenderId)collectionContent.replaceChildren(collectionNode("p",error.message,"muted"));
   }
@@ -9249,7 +9281,10 @@ function collectionWorkCover(item,work){
   cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),caption);
   function showImage(url){
     const image=collectionNode("img");image.src=url;image.alt=collectionDisplayTitle(item)||"作品预览";
-    image.onload=()=>cover.replaceChildren(image);
+    image.onload=()=>{
+      cover.classList.add("has-preview");cover.replaceChildren(image);
+      collectionContent.dispatchEvent(new Event("collection-preview-ready"));
+    };
     return image;
   }
   function populate(work){
@@ -9258,7 +9293,7 @@ function collectionWorkCover(item,work){
       try{const preview=collectionNode("div");renderVisualWork(preview,work);cover.replaceChildren(...preview.childNodes);return;}catch{}
     }
     if(work?.kind!=="html-work")return;
-    const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256+"&preview=2");
+    const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256+"&preview=3");
     image.onerror=()=>{
       if(currentView()!=="collection")return;
       const signal=collectionThumbnailAbort.signal;
@@ -9312,7 +9347,7 @@ function collectionWorkCover(item,work){
 function collectionTabs(page){
   const tabs=collectionNode("nav","","collection-tabs");
   for(const [kind,label] of [["image","相册"],["work","作品"]]){
-    const button=collectionButton(label,()=>collectionGo(null,null,kind),"plain-button");
+    const button=collectionButton(label,()=>{if(page.kind!==kind)collectionGo(null,null,kind,{replace:true});},"plain-button");
     button.classList.toggle("active",page.kind===kind);
     button.setAttribute("aria-pressed",String(page.kind===kind));
     tabs.append(button);
