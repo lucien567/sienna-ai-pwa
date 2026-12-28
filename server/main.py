@@ -1451,7 +1451,7 @@ def get_collection_work_thumbnail(image_id: int, key: str):
         return Response(content=data, media_type="image/png", headers={
             "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
     except (ValueError, FileNotFoundError) as error:
-        raise HTTPException(404, "作品预览尚未生成或已失效") from error
+        raise HTTPException(404, "作品预览尚未生成或已失效", headers={"Cache-Control": "no-store"}) from error
 
 
 @app.post("/relay/app/collections/thumbnail/{image_id}")
@@ -1464,6 +1464,24 @@ async def save_collection_work_thumbnail(image_id: int, key: str, request: Reque
             raise HTTPException(413, "作品预览图片过大")
     try:
         return save_work_thumbnail(storage, image_id, key, bytes(content))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/relay/app/collections/thumbnail/{image_id}/failure")
+def report_collection_thumbnail_failure(image_id: int, key: str, body: dict):
+    from server.collections import work_thumbnail_path
+    import logging
+    try:
+        work_thumbnail_path(storage, image_id, key)
+        stage, reason = body.get("stage", "unknown"), body.get("reason", "Error")
+        if not isinstance(stage, str) or stage not in {"scene", "clone", "decode", "encode", "timeout", "message", "save", "unknown"}:
+            raise ValueError("无效的预览阶段")
+        if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,40}", reason):
+            raise ValueError("无效的预览错误")
+        logging.getLogger("uvicorn.error.collection").warning(
+            "collection_thumbnail_failed id=%s stage=%s reason=%s", image_id, stage, reason)
+        return {"recorded": True}
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
 

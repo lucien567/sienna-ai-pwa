@@ -5,6 +5,7 @@ function installThumbnailCapture(token) {
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const forbidden = new Set(["script", "style", "link", "meta", "iframe", "object", "embed", "audio", "video"]);
   let count = 0;
+  let stage = "scene";
   function inlineStyle(source, target, pseudo) {
     const style = getComputedStyle(source, pseudo);
     for (const property of style) target.style.setProperty(property, style.getPropertyValue(property));
@@ -58,11 +59,13 @@ function installThumbnailCapture(token) {
   addEventListener("load", async () => {
     try {
       await delay(800); // Let inline scripts draw their initial scene.
+      stage = "clone";
       const root = clone(document.documentElement);
       root.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
       const markup = new XMLSerializer().serializeToString(root);
       if (markup.length > 2000000) throw Error("snapshot size");
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><foreignObject width="100%" height="100%">' + markup + '</foreignObject></svg>';
+      stage = "decode";
       const image = new Image();
       await new Promise((resolve, reject) => {
         image.onload = resolve; image.onerror = reject;
@@ -74,11 +77,12 @@ function installThumbnailCapture(token) {
       const context = canvas.getContext("2d");
       context.fillStyle = "#fff"; context.fillRect(0, 0, 480, 360);
       context.drawImage(image, 0, 0, 480, 360);
+      stage = "encode";
       const png = canvas.toDataURL("image/png");
       if (png.length > 700000) throw Error("snapshot size");
       send({homeVisualThumbnail: token, png}, "*");
-    } catch {
-      send({homeVisualThumbnail: token, failed: true}, "*");
+    } catch (error) {
+      send({homeVisualThumbnail: token, failed: true, stage, reason: error?.name || "Error"}, "*");
     }
   }, {once: true});
 }
@@ -95,7 +99,7 @@ export function captureVisualWorkThumbnail(work, createFrame, {signal} = {}) {
     Object.assign(frame.style, {position:"fixed", left:"-10000px", top:"0", width:"800px", height:"600px", border:"0", pointerEvents:"none"});
     frame.setAttribute("aria-hidden", "true");
     frame.tabIndex = -1;
-    const timer = setTimeout(() => finish(Error("作品预览生成超时")), 8000);
+    const timer = setTimeout(() => finish(Object.assign(Error("作品预览生成超时"), {stage:"timeout", reason:"TimeoutError"})), 8000);
     function finish(error, png) {
       clearTimeout(timer);
       window.removeEventListener("message", receive);
@@ -109,7 +113,9 @@ export function captureVisualWorkThumbnail(work, createFrame, {signal} = {}) {
       if (event.source !== frame.contentWindow || event.origin !== "null" || event.data?.homeVisualThumbnail !== token) return;
       const png = event.data.png;
       if (event.data.failed || typeof png !== "string" || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(png) || png.length > 700000) {
-        finish(Error("作品预览生成失败")); return;
+        const stage = ["scene", "clone", "decode", "encode"].includes(event.data.stage) ? event.data.stage : "message";
+        const reason = /^[A-Za-z0-9_]{1,40}$/.test(event.data.reason || "") ? event.data.reason : "Error";
+        finish(Object.assign(Error("作品预览生成失败"), {stage, reason})); return;
       }
       finish(null, png);
     }

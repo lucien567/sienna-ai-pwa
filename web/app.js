@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "10364375547086579166";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=10364375547086579166";
-import { createSummaryUi } from "./summary-ui.js?v=10364375547086579166";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10364375547086579166";
-import { renderMarkdown } from "./markdown.js?v=10364375547086579166";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=10364375547086579166";
-import { createReadingRoom } from "./reading.js?v=10364375547086579166";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10364375547086579166";
-import { createVoiceSettings } from "./voice-settings.js?v=10364375547086579166";
-import { installSelectSheet } from "./select-sheet.js?v=10364375547086579166";
+const FRONTEND_BUILD = "9357974907955212170";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=9357974907955212170";
+import { createSummaryUi } from "./summary-ui.js?v=9357974907955212170";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9357974907955212170";
+import { renderMarkdown } from "./markdown.js?v=9357974907955212170";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=9357974907955212170";
+import { createReadingRoom } from "./reading.js?v=9357974907955212170";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9357974907955212170";
+import { createVoiceSettings } from "./voice-settings.js?v=9357974907955212170";
+import { installSelectSheet } from "./select-sheet.js?v=9357974907955212170";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -579,7 +579,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=10364375547086579166";
+import { createMindUI } from "./mind-ui.js?v=9357974907955212170";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -9088,6 +9088,7 @@ async function renderCollection(entry){
   collectionThumbnailAbort.abort();
   collectionThumbnailAbort=new AbortController();
   collectionThumbnailObserver?.disconnect();
+  collectionThumbnailTried.clear();
   const serial=++collectionRenderId;
   collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
   const page={...collectionPage};
@@ -9244,7 +9245,8 @@ async function collectChatImage(messageId,index){
 
 function collectionWorkCover(item,work){
   const cover=collectionNode("div","","collection-work-cover");
-  cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),collectionNode("small",item.kind==="svg"?"视觉作品":"互动作品"));
+  const caption=collectionNode("small",item.kind==="svg"?"视觉作品":"互动作品");
+  cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),caption);
   function showImage(url){
     const image=collectionNode("img");image.src=url;image.alt=collectionDisplayTitle(item)||"作品预览";
     image.onload=()=>cover.replaceChildren(image);
@@ -9256,15 +9258,17 @@ function collectionWorkCover(item,work){
       try{const preview=collectionNode("div");renderVisualWork(preview,work);cover.replaceChildren(...preview.childNodes);return;}catch{}
     }
     if(work?.kind!=="html-work")return;
-    const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256);
+    const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256+"&preview=2");
     image.onerror=()=>{
       if(currentView()!=="collection")return;
       const signal=collectionThumbnailAbort.signal;
+      caption.textContent="等待生成预览";
       const generate=()=>{
         collectionThumbnailQueue=collectionThumbnailQueue.then(async()=>{
           const key=item.id+":"+item.sha256;
           if(signal.aborted||!cover.isConnected||currentView()!=="collection"||collectionThumbnailTried.has(key))return;
           collectionThumbnailTried.add(key);
+          caption.textContent="正在生成预览";
           try{
             const png=await captureVisualWorkThumbnail(work,createVisualWorkFrame,{signal});
             if(signal.aborted)return;
@@ -9272,13 +9276,22 @@ function collectionWorkCover(item,work){
               method:"POST",headers:{...auth(),"Content-Type":"image/png"},
               body:Uint8Array.from(atob(png.split(",")[1]),c=>c.charCodeAt(0)),signal
             });
-            if(!response.ok)throw Error("作品预览保存失败");
+            if(!response.ok)throw Object.assign(Error("作品预览保存失败"),{stage:"save",reason:"HTTP"+response.status});
             const saved=await response.json();
-            if(!signal.aborted&&cover.isConnected)showImage(saved.url);
+            if(!signal.aborted&&cover.isConnected)showImage(saved.url+"&ready=1");
+          }catch(error){
+            if(!signal.aborted){
+              caption.textContent="预览暂未生成";
+              cover.title="预览未生成；仍可打开完整作品";
+              fetch(API+"/app/collections/thumbnail/"+item.id+"/failure?key="+item.sha256,{
+                method:"POST",headers:{...auth(),"Content-Type":"application/json"},
+                body:JSON.stringify({stage:error.stage||"unknown",reason:error.reason||"Error"})
+              }).catch(()=>{});
+            }
           }finally{
             if(signal.aborted)collectionThumbnailTried.delete(key);
           }
-        }).catch(()=>{cover.title="预览未生成；仍可打开完整作品";});
+        }).catch(()=>{});
       };
       if(typeof IntersectionObserver==="undefined"){generate();return;}
       collectionThumbnailObserver??=new IntersectionObserver(entries=>{

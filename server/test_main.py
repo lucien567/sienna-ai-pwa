@@ -1489,6 +1489,22 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             result = await get_conversation_summary("main")
         self.assertIn("保存失败", result["automatic_summary_error"])
 
+    async def test_collection_preview_misses_are_not_cached_and_failures_only_log_metadata(self):
+        from fastapi import HTTPException
+        from server.main import get_collection_work_thumbnail, report_collection_thumbnail_failure
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("server.collections.work_thumbnail_path", return_value=Path(directory)/"missing.png"):
+                with self.assertRaises(HTTPException) as missing:
+                    get_collection_work_thumbnail(7, "key")
+                self.assertEqual(missing.exception.status_code, 404)
+                self.assertEqual(missing.exception.headers["Cache-Control"], "no-store")
+                with self.assertLogs("uvicorn.error.collection", level="WARNING") as logs:
+                    result = report_collection_thumbnail_failure(7, "key", {"stage":"encode", "reason":"SecurityError"})
+                self.assertTrue(result["recorded"])
+                self.assertIn("id=7 stage=encode reason=SecurityError", logs.output[0])
+                with self.assertRaises(HTTPException):
+                    report_collection_thumbnail_failure(7, "key", {"stage":"encode", "reason":"private work content"})
+
     async def test_summary_distinguishes_old_error_from_current_recovery(self):
         from server.main import get_conversation_summary
         diagnostic = {"conversation_id": "main", "summary_status": "validation_failed",
