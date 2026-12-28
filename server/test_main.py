@@ -669,6 +669,32 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
 
+    async def test_chat_upload_purpose_resizes_raw_and_chunked_images_only(self):
+        import io
+        from PIL import Image
+        self.attachments.max_bytes = 1024 * 1024
+        original = io.BytesIO()
+        Image.new("RGB", (1600, 800), "red").save(original, format="PNG")
+        data = original.getvalue()
+        headers = await self.login_headers()
+        for chunked in (False, True):
+            if chunked:
+                response = await self.request("POST", "/relay/app/upload/image-chunk", {
+                    "id": "f" * 32, "offset": 0, "total": len(data), "name": "chat.png",
+                    "type": "image/png", "data": base64.b64encode(data).decode(), "purpose": "chat"}, headers=headers)
+            else:
+                response = await asgi_request(app, "POST", "/relay/app/upload?name=chat.png&purpose=chat",
+                    {**headers, "Content-Type": "image/png"}, data)
+            self.assertIn(response.status_code, (200, 201))
+            downloaded = await self.request("GET", response.json()["url"], headers=headers)
+            with Image.open(io.BytesIO(downloaded.body)) as result:
+                self.assertEqual(result.size, (1024, 512))
+            self.assertEqual(response.json()["mime"], "image/jpeg")
+        original_upload = await asgi_request(app, "POST", "/relay/app/upload?name=edit.png",
+            {**headers, "Content-Type": "image/png"}, data)
+        downloaded = await self.request("GET", original_upload.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, data)
+
     async def test_chunked_image_upload_is_authenticated_and_preserves_data(self):
         payload = {"id": "a" * 32, "offset": 0, "total": 4, "name": "test.jpg", "type": "image/jpeg", "data": "MTI="}
         body = json.dumps(payload).encode()

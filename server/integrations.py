@@ -27,7 +27,7 @@ from server.siwc_client import SIWCClient, SIWCError
 from server.processes import probe_local_cli
 from server.visual_works import VISUAL_WORK_SIZE_GUIDE, VisualRead, project_works
 from server.capabilities import CapabilityError, call_chat_tool, chat_tools, protocol_directory, tool_error, tool_instructions
-from server.image_input import prepare_image
+from server.image_input import prepare_image, prepare_image_bytes
 from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
 from server.memory_organizer import ORGANIZER_SYSTEM_PROMPT
@@ -345,7 +345,7 @@ def _prompt(text: str, attachments: object) -> str:
     return f"{text}\n\nUser-provided file metadata (file bytes were not sent):\n" + "\n".join(lines)
 
 
-def _image_source(item: dict[str, object]) -> dict[str, str]:
+def _image_source(item: dict[str, object], *, siwc: bool = False) -> dict[str, str]:
     media_type = str(item.get("mime") or "")
     if media_type not in _IMAGE_MIME_TYPES:
         raise ProviderError(f"unsupported image type: {media_type or 'unknown'}")
@@ -353,7 +353,7 @@ def _image_source(item: dict[str, object]) -> dict[str, str]:
     if not path.is_file():
         raise ProviderError("image attachment is unavailable")
     try:
-        data, media_type = prepare_image(path, media_type)
+        data, media_type = prepare_image(path, media_type, siwc=siwc)
     except (OSError, ValueError) as error:
         raise ProviderError("image attachment cannot be decoded") from error
     return {
@@ -363,6 +363,14 @@ def _image_source(item: dict[str, object]) -> dict[str, str]:
     }
 
 
+def _siwc_image_source(source: dict) -> dict:
+    try:
+        data, mime = prepare_image_bytes(base64.b64decode(source["data"]), source["media_type"], siwc=True)
+    except (OSError, ValueError) as error:
+        raise ProviderError("image attachment cannot be decoded") from error
+    return {"type": "base64", "media_type": mime, "data": base64.b64encode(data).decode("ascii")}
+
+
 def _content(text: str, attachments: object, provider: str) -> str | list[dict[str, object]]:
     images = _images(attachments)
     text = _prompt(text, attachments)
@@ -370,8 +378,8 @@ def _content(text: str, attachments: object, provider: str) -> str | list[dict[s
         return text
     blocks: list[dict[str, object]] = []
     for item in images:
-        source = _image_source(item)
-        if provider == "openai_compatible":
+        source = _image_source(item, siwc=provider == "siwc")
+        if provider in {"openai_compatible", "siwc"}:
             blocks.append({
                 "type": "image_url",
                 "image_url": {
@@ -1663,11 +1671,14 @@ class LocalExecutor:
                             try:
                                 if answer.prepared_source:
                                     source = answer.prepared_source
+                                    if transport_provider == "siwc":
+                                        source = _siwc_image_source(source)
                                     visual_results.extend([{"type": "image_url", "image_url": {
                                         "url": f"data:{source['media_type']};base64,{source['data']}"}},
                                         {"type": "text", "text": answer.text}])
                                 else:
-                                    visual_results.extend(_content(answer.text, [answer.attachment], "openai_compatible"))
+                                    visual_results.extend(_content(answer.text, [answer.attachment],
+                                        "siwc" if transport_provider == "siwc" else "openai_compatible"))
                                 vision_remaining -= 1
                                 answer = json.dumps({"status": "succeeded", "message": "图片见随后视觉输入"}, ensure_ascii=False)
                             except ProviderError as error:
@@ -1719,7 +1730,7 @@ class LocalExecutor:
                     "content": _content(
                         provider_message_text(current, compact=True, project=False),
                         job.get("attachments"),
-                        "openai_compatible" if provider == "siwc" else provider,
+                        provider,
                     ),
                 })
             segments = {"core_memory": core_messages, "summary": summary_messages, "history": history,
@@ -1742,7 +1753,7 @@ class LocalExecutor:
             history = [
                 {
                     "role": item["role"],
-                    "content": _content(str(item["content"]), item.get("attachments"), "openai_compatible" if provider == "siwc" else provider),
+                    "content": _content(str(item["content"]), item.get("attachments"), provider),
                 }
                 for item in _history(job.get("history"))
             ]
@@ -1757,7 +1768,7 @@ class LocalExecutor:
             current_messages = [{
                 "role": "user",
                 "content": _content("\n\n".join(filter(None, (turn_context, str(job.get("text") or "")))),
-                                    job.get("attachments"), "openai_compatible" if provider == "siwc" else provider),
+                                    job.get("attachments"), provider),
             }]
             segments = {"summary": [], "history": history,
                         "current_message": current_messages}

@@ -4,14 +4,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const source = readFileSync(new URL("./src/70-uploads-and-push.js", import.meta.url), "utf8");
-const uploadCode = source.slice(source.indexOf("async function upload(file)"), source.indexOf("function urlBase64ToUint8Array"));
+const uploadCode = source.slice(source.indexOf("async function upload(file,"), source.indexOf("function urlBase64ToUint8Array"));
 const selectionCode = [
   source.slice(source.indexOf("function imageType(file)"), source.indexOf("function showSelectedFiles")),
   source.slice(source.indexOf("async function selectAttachments"), source.indexOf("function drawImageCrop")),
 ].join("\n");
 
 function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64"), extra = {}) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, setTimeout: callback => callback(), completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }, ...extra });
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, setTimeout: callback => callback(), completedImageUploads: new WeakMap(), completedChatImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }, ...extra });
 }
 
 function makeSelector(context) {
@@ -66,7 +66,7 @@ test("uploads a stable copy of the selected image bytes", async () => {
   const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => bytes };
   const upload = makeUpload(async (_url, options) => {
     assert.equal(options.headers["Content-Type"], "application/json");
-    assert.deepEqual(JSON.parse(options.body), { id: "a".repeat(32), offset: 0, total: 3, name: "photo.jpg", type: "image/jpeg", data: "AQID" });
+    assert.deepEqual(JSON.parse(options.body), { id: "a".repeat(32), purpose: "original", offset: 0, total: 3, name: "photo.jpg", type: "image/jpeg", data: "AQID" });
     return { ok: true, json: async () => ({ name: file.name, url: "/relay/uploads/test.jpg" }) };
   });
   assert.equal((await upload(file)).name, "photo.jpg");
@@ -246,4 +246,19 @@ test("retries after the server accepted a chunk but its response was lost", asyn
   const result = await upload({ name: "photo.jpg", type: "image/jpeg", size: bytes.length, arrayBuffer: async () => bytes.buffer });
   assert.equal(result.name, "photo.jpg");
   assert.deepEqual(attempts, [0, 0, 131072, 131072]);
+});
+
+
+test("chat purpose is sent and upload receipts are isolated from editing materials", async () => {
+  const purposes = [];
+  const file = {name:"same.jpg", type:"image/jpeg", size:3, arrayBuffer:async()=>new Uint8Array([1,2,3]).buffer};
+  const upload = makeUpload(async (_url, options) => {
+    const {purpose} = JSON.parse(options.body);
+    purposes.push(purpose);
+    return {ok:true,json:async()=>({url:`/relay/uploads/${purpose}.jpg`})};
+  });
+  const chat = await upload(file, "chat");
+  assert.equal((await upload(file, "chat")).url, chat.url);
+  assert.notEqual((await upload(file)).url, chat.url);
+  assert.deepEqual(purposes, ["chat", "original"]);
 });

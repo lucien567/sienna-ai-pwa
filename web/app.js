@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "3706200700519065171";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=3706200700519065171";
-import { createSummaryUi } from "./summary-ui.js?v=3706200700519065171";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3706200700519065171";
-import { renderMarkdown } from "./markdown.js?v=3706200700519065171";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=3706200700519065171";
-import { createReadingRoom } from "./reading.js?v=3706200700519065171";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3706200700519065171";
-import { createVoiceSettings } from "./voice-settings.js?v=3706200700519065171";
-import { installSelectSheet } from "./select-sheet.js?v=3706200700519065171";
+const FRONTEND_BUILD = "15383947339292124287";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=15383947339292124287";
+import { createSummaryUi } from "./summary-ui.js?v=15383947339292124287";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15383947339292124287";
+import { renderMarkdown } from "./markdown.js?v=15383947339292124287";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=15383947339292124287";
+import { createReadingRoom } from "./reading.js?v=15383947339292124287";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15383947339292124287";
+import { createVoiceSettings } from "./voice-settings.js?v=15383947339292124287";
+import { installSelectSheet } from "./select-sheet.js?v=15383947339292124287";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -580,7 +580,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=3706200700519065171";
+import { createMindUI } from "./mind-ui.js?v=15383947339292124287";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -8661,9 +8661,11 @@ function showUploadFeedback(text, filesToSend) {
 }
 
 const completedImageUploads = new WeakMap();
+const completedChatImageUploads = new WeakMap();
 
-async function upload(file) {
-  const cached = completedImageUploads.get(file);
+async function upload(file, purpose = "original") {
+  const completed = purpose === "chat" ? completedChatImageUploads : completedImageUploads;
+  const cached = completed.get(file);
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
@@ -8685,7 +8687,7 @@ async function upload(file) {
         for (let index = 0; index < chunk.length; index += 8192) {
           binary += String.fromCharCode(...chunk.subarray(index, index + 8192));
         }
-        body = JSON.stringify({ id, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
+        body = JSON.stringify({ id, purpose, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
       } catch {
         if (offset) fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
         throw new Error(`图片编码失败 · ${size} · 请重试`);
@@ -8713,7 +8715,7 @@ async function upload(file) {
       }
       const received = offset + Math.min(128 * 1024, bytes.length - offset);
       if (received === bytes.length && result?.url) {
-        completedImageUploads.set(file, result);
+        completed.set(file, result);
         return result;
       }
       if (received < bytes.length && result?.received === received) continue;
@@ -8725,7 +8727,7 @@ async function upload(file) {
   const body = data;
   let response;
   try {
-    response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
+    response = await fetch(`${API}/app/upload?purpose=${purpose}&name=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": type ? "application/json" : file.type || "application/octet-stream" },
       body,
@@ -9709,7 +9711,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     }
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = [];
-    for (const file of filesToSend) attachments.push(await upload(file));
+    for (const file of filesToSend) attachments.push(await upload(file, "chat"));
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";

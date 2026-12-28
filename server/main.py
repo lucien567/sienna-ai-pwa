@@ -2165,7 +2165,8 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
 
 
 @app.post("/relay/app/upload", status_code=201)
-async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
+async def upload_attachment(request: Request, name: str = Query(min_length=1),
+                            purpose: Literal["original", "chat"] = "original") -> dict[str, object]:
     content = bytearray()
     encoded = request.headers.get("content-type", "").split(";", 1)[0].lower() == "application/json"
     limit = ((attachment_store.max_bytes + 2) // 3 * 4 + 1024) if encoded else attachment_store.max_bytes
@@ -2187,6 +2188,7 @@ async def upload_attachment(request: Request, name: str = Query(min_length=1)) -
         name,
         content_type,
         bytes(content),
+        purpose=purpose,
     )
 
 
@@ -2202,6 +2204,7 @@ async def upload_image_chunk(request: Request) -> dict[str, object]:
         data = base64.b64decode(payload["data"], validate=True)
         result = attachment_store.upload_image_chunk(
             payload["id"], payload["offset"], payload["total"], payload["name"], payload["type"], data,
+            purpose=payload.get("purpose", "original"),
         )
         asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
         return result

@@ -9,8 +9,13 @@ from unittest.mock import AsyncMock, patch
 import os
 import signal
 import sys
+import base64
+import io
+from PIL import Image
 
-from server.integrations import LocalExecutor, ProviderError
+from server.integrations import LocalExecutor, ProviderError, _image_source
+from server.image_input import prepare_chat_image_bytes, CHAT_IMAGE_MAX_BYTES
+from server.visual_works import VisualRead
 from server.model_calls import call_scope, connection_pause_reason
 from server.siwc_client import SIWCError
 from server.space_context import SpaceContinuity
@@ -18,6 +23,57 @@ from server.storage import ChatStorage
 
 
 class SIWCTest(unittest.IsolatedAsyncioTestCase):
+    async def test_historical_image_is_reduced_without_changing_session_or_original(self):
+        catalog_path = self.executor.siwc.directory / "models.json"
+        catalog = json.loads(catalog_path.read_text())
+        catalog[0]["input_modalities"].append("image")
+        catalog_path.write_text(json.dumps(catalog))
+        path = Path(self.temp.name) / "historical.png"
+        Image.new("RGB", (1200, 2670), "red").save(path)
+        original = path.read_bytes()
+        attachment = {"path": str(path), "kind": "image", "mime": "image/png"}
+        requests = []
+        async def transport(operation, body, *args, **kwargs):
+            requests.append(copy.deepcopy(body))
+            return {"choices": [{"message": {"content": "OK"}}]}
+        with patch.object(self.executor.siwc, "run_async", side_effect=transport):
+            for _ in range(2):
+                with call_scope("chat", "old-window"):
+                    await self.executor.execute(self.job(attachments=[attachment], _allow_local_memory=False))
+        self.assertEqual(requests[0], requests[1])
+        url = requests[0]["messages"][-1]["content"][0]["image_url"]["url"]
+        data = base64.b64decode(url.split(",", 1)[1])
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertEqual(image.size, (460, 1024))
+        self.assertLessEqual(len(data), CHAT_IMAGE_MAX_BYTES)
+        self.assertEqual(path.read_bytes(), original)
+        # Saved chat bytes are reused by the common API/CLI/Codex image preparation.
+        prepared, mime = prepare_chat_image_bytes(original, "image/png")
+        path.write_bytes(prepared)
+        attachment["mime"] = mime
+        for siwc in (False, True):
+            self.assertEqual(base64.b64decode(_image_source(attachment, siwc=siwc)["data"]), prepared)
+
+    async def test_siwc_on_demand_image_continuation_is_bounded(self):
+        image = io.BytesIO()
+        Image.new("RGB", (1600, 800), "blue").save(image, format="PNG")
+        source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image.getvalue()).decode()}
+        requests = []
+        async def transport(body, delta):
+            requests.append(copy.deepcopy(body))
+            if len(requests) == 1:
+                return {"choices": [{"message": {"tool_calls": [{"id": "read-1", "function": {
+                    "name": "home_execute_capability", "arguments": "{}"}}]}}]}
+            return {"choices": [{"message": {"content": "OK"}}]}
+        with patch.object(self.executor, "_call_chat_tool", return_value=VisualRead({}, "历史收藏", source)):
+            await self.executor._api_native_roundtrips("", {}, {"messages": [{"role": "system", "content": "Stable"}]},
+                False, request_turn=transport, transport_provider="siwc", vision_remaining=1)
+        url = requests[-1]["messages"][-1]["content"][0]["image_url"]["url"]
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as result:
+            self.assertEqual(result.size, (1024, 512))
+        self.assertEqual(requests[0]["messages"][0], requests[1]["messages"][0])
+        self.assertEqual(requests[0]["tools"], requests[1]["tools"])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

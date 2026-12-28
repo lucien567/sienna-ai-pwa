@@ -264,9 +264,11 @@ function showUploadFeedback(text, filesToSend) {
 }
 
 const completedImageUploads = new WeakMap();
+const completedChatImageUploads = new WeakMap();
 
-async function upload(file) {
-  const cached = completedImageUploads.get(file);
+async function upload(file, purpose = "original") {
+  const completed = purpose === "chat" ? completedChatImageUploads : completedImageUploads;
+  const cached = completed.get(file);
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
@@ -288,7 +290,7 @@ async function upload(file) {
         for (let index = 0; index < chunk.length; index += 8192) {
           binary += String.fromCharCode(...chunk.subarray(index, index + 8192));
         }
-        body = JSON.stringify({ id, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
+        body = JSON.stringify({ id, purpose, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
       } catch {
         if (offset) fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
         throw new Error(`图片编码失败 · ${size} · 请重试`);
@@ -316,7 +318,7 @@ async function upload(file) {
       }
       const received = offset + Math.min(128 * 1024, bytes.length - offset);
       if (received === bytes.length && result?.url) {
-        completedImageUploads.set(file, result);
+        completed.set(file, result);
         return result;
       }
       if (received < bytes.length && result?.received === received) continue;
@@ -328,7 +330,7 @@ async function upload(file) {
   const body = data;
   let response;
   try {
-    response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
+    response = await fetch(`${API}/app/upload?purpose=${purpose}&name=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": type ? "application/json" : file.type || "application/octet-stream" },
       body,

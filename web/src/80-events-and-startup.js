@@ -245,7 +245,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     }
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = [];
-    for (const file of filesToSend) attachments.push(await upload(file));
+    for (const file of filesToSend) attachments.push(await upload(file, "chat"));
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";
