@@ -3,6 +3,11 @@ let collectionPage = { albumId: null, imageId: null, kind:"image", scroll:0,load
 let collectionVisiblePhotos=[];
 let collectionChanged=false;
 let collectionRenderId = 0;
+let collectionThumbnailQueue = Promise.resolve();
+let collectionThumbnailAbort = new AbortController();
+let collectionThumbnailObserver;
+const collectionThumbnailTargets = new WeakMap();
+const collectionThumbnailTried = new Set();
 const collectionContent = document.querySelector("#collectionContent");
 const collectionTitle = document.querySelector("#collectionTitle");
 
@@ -63,6 +68,9 @@ function collectionBack(){
 document.querySelector("#collectionBack").onclick=collectionBack;
 
 async function renderCollection(entry){
+  collectionThumbnailAbort.abort();
+  collectionThumbnailAbort=new AbortController();
+  collectionThumbnailObserver?.disconnect();
   const serial=++collectionRenderId;
   collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
   const page={...collectionPage};
@@ -219,14 +227,55 @@ async function collectChatImage(messageId,index){
 
 function collectionWorkCover(item,work){
   const cover=collectionNode("div","","collection-work-cover");
-  if(work?.cover){const image=collectionNode("img");image.src=work.cover;image.alt=item.name;cover.append(image);return cover;}
-  if(work?.kind==="svg"){
-    try{renderVisualWork(cover,work);return cover;}catch{}
-  }
   cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),collectionNode("small",item.kind==="svg"?"视觉作品":"互动作品"));
-  if(!work)collectionRequest("detail",{id:item.id}).then(detail=>{
-    if(detail.work?.cover||detail.work?.kind==="svg")cover.replaceChildren(...collectionWorkCover(item,detail.work).childNodes);
-  }).catch(()=>{});
+  function showImage(url){
+    const image=collectionNode("img");image.src=url;image.alt=collectionDisplayTitle(item)||"作品预览";
+    image.onload=()=>cover.replaceChildren(image);
+    return image;
+  }
+  function populate(work){
+    if(work?.cover){showImage(work.cover);return;}
+    if(work?.kind==="svg"){
+      try{const preview=collectionNode("div");renderVisualWork(preview,work);cover.replaceChildren(...preview.childNodes);return;}catch{}
+    }
+    if(work?.kind!=="html-work")return;
+    const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256);
+    image.onerror=()=>{
+      if(currentView()!=="collection")return;
+      const signal=collectionThumbnailAbort.signal;
+      const generate=()=>{
+        collectionThumbnailQueue=collectionThumbnailQueue.then(async()=>{
+          const key=item.id+":"+item.sha256;
+          if(signal.aborted||!cover.isConnected||currentView()!=="collection"||collectionThumbnailTried.has(key))return;
+          collectionThumbnailTried.add(key);
+          try{
+            const png=await captureVisualWorkThumbnail(work,createVisualWorkFrame,{signal});
+            if(signal.aborted)return;
+            const response=await fetch(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256,{
+              method:"POST",headers:{...auth(),"Content-Type":"image/png"},
+              body:Uint8Array.from(atob(png.split(",")[1]),c=>c.charCodeAt(0)),signal
+            });
+            if(!response.ok)throw Error("作品预览保存失败");
+            const saved=await response.json();
+            if(!signal.aborted&&cover.isConnected)showImage(saved.url);
+          }finally{
+            if(signal.aborted)collectionThumbnailTried.delete(key);
+          }
+        }).catch(()=>{cover.title="预览未生成；仍可打开完整作品";});
+      };
+      if(typeof IntersectionObserver==="undefined"){generate();return;}
+      collectionThumbnailObserver??=new IntersectionObserver(entries=>{
+        for(const entry of entries)if(entry.isIntersecting){
+          collectionThumbnailObserver.unobserve(entry.target);
+          collectionThumbnailTargets.get(entry.target)?.();
+        }
+      },{rootMargin:"150px"});
+      collectionThumbnailTargets.set(cover,generate);
+      collectionThumbnailObserver.observe(cover);
+    };
+  }
+  if(work)populate(work);
+  else collectionRequest("detail",{id:item.id}).then(detail=>{item=detail;populate(detail.work);}).catch(()=>{});
   return cover;
 }
 

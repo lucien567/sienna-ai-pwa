@@ -3,6 +3,9 @@ import base64
 import hashlib
 import io
 import json
+import os
+from pathlib import Path
+import tempfile
 import re
 import zipfile
 from datetime import datetime, timezone
@@ -309,6 +312,48 @@ def manage(storage, operation, values, source=None, visual=None):
             ident = db.execute("""INSERT INTO collection_images(uuid,album_id,name,mime,created_at,tags,thought,source,sha256,data)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",(uuid4().hex,album,name,mime,timestamp(),tags,thought,origin_json,digest,data)).lastrowid
         return view(db,image_row(db,ident))
+
+
+THUMBNAIL_LIMIT = 512 * 1024
+
+
+def work_thumbnail_path(storage, ident, key):
+    """Disposable preview cache, separate from original work packages and SQLite."""
+    storage.initialize()
+    with storage._database() as db:
+        row = image_row(db, ident)
+    if row["mime"] != WORK_MIMES["html-work"] or key != row["sha256"]:
+        raise ValueError("作品预览版本已失效")
+    return Path(storage.path).parent / "collection-thumbnails-v1" / f"{row['id']}-{key}.png"
+
+
+def save_work_thumbnail(storage, ident, key, data):
+    path = work_thumbnail_path(storage, ident, key)
+    if not data or len(data) > THUMBNAIL_LIMIT:
+        raise ValueError("作品预览图片过大")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format != "PNG" or not (16 <= image.width <= 1024 and 16 <= image.height <= 1024):
+                raise ValueError("作品预览须为小尺寸 PNG 图片")
+            image.verify()
+        with Image.open(io.BytesIO(data)) as image:
+            image = image.convert("RGB")
+            image.thumbnail((480, 360))
+            output = io.BytesIO()
+            image.save(output, "PNG")
+    except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError("无法读取作品预览") from error
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+            temporary = file.name
+            file.write(output.getvalue())
+        os.replace(temporary, path)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+    return {"url": f"/relay/app/collections/thumbnail/{ident}?key={key}"}
 
 
 def image_bytes(storage, ident, thumbnail=False):

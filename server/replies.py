@@ -547,8 +547,6 @@ class ReplyCoordinator:
     async def delete_conversation(self, conversation_id: str) -> None:
         if self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(404, "conversation not found")
-        if conversation_id == "main":
-            raise ReplyError(409, "main cannot be deleted")
         if self.is_busy(conversation_id):
             raise ReplyError(409, "conversation is busy")
         orphan_urls = self.storage.delete_conversation(conversation_id)

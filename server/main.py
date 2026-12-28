@@ -1443,6 +1443,31 @@ def get_collection_image(image_id: int, thumbnail: bool = False):
         raise HTTPException(404,str(error)) from error
 
 
+@app.get("/relay/app/collections/thumbnail/{image_id}")
+def get_collection_work_thumbnail(image_id: int, key: str):
+    from server.collections import work_thumbnail_path
+    try:
+        data = work_thumbnail_path(storage, image_id, key).read_bytes()
+        return Response(content=data, media_type="image/png", headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+    except (ValueError, FileNotFoundError) as error:
+        raise HTTPException(404, "作品预览尚未生成或已失效") from error
+
+
+@app.post("/relay/app/collections/thumbnail/{image_id}")
+async def save_collection_work_thumbnail(image_id: int, key: str, request: Request):
+    from server.collections import THUMBNAIL_LIMIT, save_work_thumbnail
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > THUMBNAIL_LIMIT:
+            raise HTTPException(413, "作品预览图片过大")
+    try:
+        return save_work_thumbnail(storage, image_id, key, bytes(content))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @app.get("/relay/app/collections/share-source/{message_id}/{index}")
 def get_collection_share_source(message_id: int, index: int):
     from server.collections import source_available
