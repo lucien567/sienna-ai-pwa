@@ -1450,8 +1450,11 @@ def get_collection_work_thumbnail(image_id: int, key: str):
         data = work_thumbnail_path(storage, image_id, key).read_bytes()
         return Response(content=data, media_type="image/png", headers={
             "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
-    except (ValueError, FileNotFoundError) as error:
-        raise HTTPException(404, "作品预览尚未生成或已失效", headers={"Cache-Control": "no-store"}) from error
+    except (ValueError, FileNotFoundError):
+        # The relay's generic exception formatter omits exception headers.
+        # Return directly so browsers cannot cache a not-yet-generated preview.
+        return JSONResponse({"error": "作品预览尚未生成或已失效"}, status_code=404,
+                            headers={"Cache-Control": "no-store"})
 
 
 @app.post("/relay/app/collections/thumbnail/{image_id}")

@@ -1494,10 +1494,9 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         from server.main import get_collection_work_thumbnail, report_collection_thumbnail_failure
         with tempfile.TemporaryDirectory() as directory:
             with patch("server.collections.work_thumbnail_path", return_value=Path(directory)/"missing.png"):
-                with self.assertRaises(HTTPException) as missing:
-                    get_collection_work_thumbnail(7, "key")
-                self.assertEqual(missing.exception.status_code, 404)
-                self.assertEqual(missing.exception.headers["Cache-Control"], "no-store")
+                missing = get_collection_work_thumbnail(7, "key")
+                self.assertEqual(missing.status_code, 404)
+                self.assertEqual(missing.headers["Cache-Control"], "no-store")
                 with self.assertLogs("uvicorn.error.collection", level="WARNING") as logs:
                     result = report_collection_thumbnail_failure(7, "key", {"stage":"encode", "reason":"SecurityError"})
                 self.assertTrue(result["recorded"])
