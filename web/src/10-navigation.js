@@ -43,7 +43,7 @@ function transitionSurface(update, { direction = "forward", target = null } = {}
     }
   };
   if (!document.startViewTransition) { incoming(); return; }
-  const scoped = target && target.closest("#memoryView") && !target.classList.contains("view");
+  const scoped = target && target.closest("#memoryView, #collectionView") && !target.classList.contains("view");
   const originalName = scoped ? target.style.viewTransitionName : "";
   if (scoped) target.style.viewTransitionName = "home-navigation-content";
   root.dataset.surfaceMotion = direction;

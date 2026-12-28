@@ -9,7 +9,7 @@ function navigation(from='chat'){
   const entries=[{view:from,depth:0,key:'root'}];
   let index=0;
   const view={scrollTop:0};
-  const realm={AbortController,document:{querySelector:()=>({})},views:{collection:view},
+  const realm={AbortController,document:{querySelector:selector=>selector==="#collectionContent"?view:({})},views:{collection:view},
     renderedView:from,navigationCounter:0,restoringNavigation:false,fallbackNavigation:false,
     currentView:()=>entries[index].view,settleSurfaceTransition(){},closeTopHomeDialog:()=>false,
     showView(){
@@ -70,4 +70,54 @@ test('opening a saved detail from chat creates its matching list return destinat
   assert.equal(n.realm.currentView(),'collection');
   assert.equal(n.entries[n.index].albumId,3);
   assert.equal(n.entries[n.index].imageId,null);
+});
+
+test('switching siblings restores each tab scroll and loaded count in the replaced history entry',()=>{
+  const n=navigation();
+  n.realm.collectionGo(null,null,'image');
+  vm.runInContext('collectionPanels.set("work",{page:{scroll:812,loaded:100}})',n.realm);
+  n.realm.collectionGo(null,null,'work',{replace:true});
+  assert.equal(n.view.scrollTop,812);
+  assert.equal(n.entries[n.index].loaded,100);
+  assert.equal(n.entries[n.index].tabTransition,true);
+  assert.equal(n.entries.length,2);
+});
+
+test('tab mount reuses the toolbar and content nodes, restores scroll once, and ignores stale transitions',()=>{
+  const transitions=[],listeners={};
+  const buttons=['image','work'].map(kind=>({dataset:{kind},classList:{toggle(){}},setAttribute(){}}));
+  const tabs={dataset:{},querySelectorAll:()=>buttons};
+  const menu={};
+  const toolbar={children:[tabs,menu],querySelector:selector=>selector==='.collection-tabs'?tabs:menu};
+  const content={scrollTop:0,childNodes:[],replaceChildren(body){this.childNodes=body.nodes;},
+    querySelectorAll:()=>[],addEventListener(name,fn){listeners[name]=fn;}};
+  const title={};
+  const realm={AbortController,activeSurfaceTransition:null,currentView:()=> 'collection',
+    document:{querySelector:selector=>({'#collectionContent':content,'#collectionToolbar':toolbar,'#collectionTitle':title})[selector]||{}},
+    transitionSurface(update,options){transitions.push({update,...options});},
+  };
+  vm.createContext(realm);
+  vm.runInContext(collection.slice(0,collection.indexOf('async function collectionRequest(')),realm);
+  const first={nodes:[{id:'album'}]},second={nodes:[{id:'work'}]};
+  realm.first=first;realm.second=second;
+  vm.runInContext('collectionRenderId=1;mountCollection(first,{kind:"image",scroll:201,loaded:50},1,[])',realm);
+  content.scrollTop=316;
+  vm.runInContext('rememberCollectionPanel();collectionRenderId=2;mountCollection(second,{kind:"work",scroll:812,loaded:100},2,[],true)',realm);
+  assert.equal(transitions.length,1);
+  assert.equal(transitions[0].target,content);
+  assert.equal(transitions[0].direction,'tab-forward');
+  assert.equal(content.childNodes[0],first.nodes[0]); // Existing content stays until the shared transition applies.
+  transitions[0].update();
+  assert.equal(content.childNodes[0],second.nodes[0]);
+  assert.equal(content.scrollTop,812);
+  assert.equal(toolbar.children[0],tabs);
+  assert.equal(tabs.dataset.kind,'work');
+  assert.equal(title.textContent,'收藏馆');
+  content.scrollTop=900;listeners.load();
+  assert.equal(content.scrollTop,900); // Late images must not override a user's scroll.
+  assert.equal(vm.runInContext('collectionPanels.get("image").page.scroll',realm),316);
+  assert.equal(vm.runInContext('collectionPanels.get("image").nodes[0]',realm),first.nodes[0]);
+  vm.runInContext('collectionRenderId=3;mountCollection(first,{kind:"image",scroll:316},3,[],true);collectionRenderId=4',realm);
+  transitions[1].update();
+  assert.equal(tabs.dataset.kind,'work'); // A superseded mount cannot overwrite the selected tab.
 });

@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "2079879642783994591";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=2079879642783994591";
-import { createSummaryUi } from "./summary-ui.js?v=2079879642783994591";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2079879642783994591";
-import { renderMarkdown } from "./markdown.js?v=2079879642783994591";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2079879642783994591";
-import { createReadingRoom } from "./reading.js?v=2079879642783994591";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2079879642783994591";
-import { createVoiceSettings } from "./voice-settings.js?v=2079879642783994591";
-import { installSelectSheet } from "./select-sheet.js?v=2079879642783994591";
+const FRONTEND_BUILD = "15891764946060676586";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=15891764946060676586";
+import { createSummaryUi } from "./summary-ui.js?v=15891764946060676586";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15891764946060676586";
+import { renderMarkdown } from "./markdown.js?v=15891764946060676586";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=15891764946060676586";
+import { createReadingRoom } from "./reading.js?v=15891764946060676586";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15891764946060676586";
+import { createVoiceSettings } from "./voice-settings.js?v=15891764946060676586";
+import { installSelectSheet } from "./select-sheet.js?v=15891764946060676586";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -187,7 +187,7 @@ function transitionSurface(update, { direction = "forward", target = null } = {}
     }
   };
   if (!document.startViewTransition) { incoming(); return; }
-  const scoped = target && target.closest("#memoryView") && !target.classList.contains("view");
+  const scoped = target && target.closest("#memoryView, #collectionView") && !target.classList.contains("view");
   const originalName = scoped ? target.style.viewTransitionName : "";
   if (scoped) target.style.viewTransitionName = "home-navigation-content";
   root.dataset.surfaceMotion = direction;
@@ -580,7 +580,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2079879642783994591";
+import { createMindUI } from "./mind-ui.js?v=15891764946060676586";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -9028,9 +9028,59 @@ const collectionThumbnailTargets = new WeakMap();
 const collectionThumbnailTried = new Set();
 const collectionContent = document.querySelector("#collectionContent");
 const collectionTitle = document.querySelector("#collectionTitle");
+const collectionToolbar = document.querySelector("#collectionToolbar");
+const collectionPanels = new Map();
+let collectionMountedPage=null, collectionRevision=0, collectionMountedRevision=0;
+
+function rememberCollectionPanel(){
+  if(!collectionMountedPage||collectionMountedPage.albumId||collectionMountedPage.imageId||collectionMountedRevision!==collectionRevision)return;
+  collectionPanels.set(collectionMountedPage.kind,{page:{...collectionMountedPage,scroll:collectionContent.scrollTop},
+    nodes:[...collectionContent.childNodes],photos:collectionVisiblePhotos});
+}
+
+function mountCollection(body,page,serial,photos,animate=false){
+  const previous=collectionMountedPage;
+  const switching=animate&&previous&&!previous.albumId&&!previous.imageId&&!page.albumId&&!page.imageId&&previous.kind!==page.kind&&!activeSurfaceTransition;
+  const update=()=>{
+    if(serial!==collectionRenderId||currentView()!=="collection")return;
+    const root=!page.albumId&&!page.imageId;
+    collectionToolbar.hidden=!root;
+    if(root){
+      collectionTitle.textContent="收藏馆";
+      if(!collectionToolbar.children.length)collectionToolbar.append(collectionTabs(page),collectionMenu(page));
+      const tabs=collectionToolbar.querySelector(".collection-tabs");
+      tabs.dataset.kind=page.kind;
+      collectionToolbar.querySelector(".collection-menu").open=false;
+      collectionToolbar.querySelector(".collection-menu button").textContent=page.kind==="work"?"新建分类":"新建相册";
+      for(const button of tabs.querySelectorAll("button")){
+        const active=button.dataset.kind===page.kind;
+        button.classList.toggle("active",active);
+        button.setAttribute("aria-pressed",String(active));
+      }
+    }
+    collectionContent.replaceChildren(body);
+    collectionMountedPage=collectionPage=page;
+    collectionMountedRevision=collectionRevision;
+    collectionVisiblePhotos=photos;
+    let restoredScroll=0;
+    const restoreScroll=()=>{
+      if(serial!==collectionRenderId||collectionContent.scrollTop!==restoredScroll)return;
+      collectionContent.scrollTop=page.scroll;
+      restoredScroll=collectionContent.scrollTop;
+    };
+    collectionContent.scrollTop=0;
+    restoreScroll();
+    for(const event of ["load","collection-preview-ready"])
+      collectionContent.addEventListener(event,restoreScroll,{capture:true,signal:collectionThumbnailAbort.signal});
+    if(page.resumed)for(const cover of collectionContent.querySelectorAll(".collection-work-cover"))cover.resumePreview?.();
+  };
+  if(switching)transitionSurface(update,{direction:page.kind==="work"?"tab-forward":"tab-back",target:collectionContent});
+  else update();
+}
 
 function collectionNavigationState(){
-  return {...collectionPage,scroll:views.collection.scrollTop};
+  const {resumed,tabTransition,...page}=collectionPage;
+  return {...page,scroll:collectionContent.scrollTop};
 }
 
 async function collectionRequest(operation, values={}){
@@ -9040,6 +9090,7 @@ async function collectionRequest(operation, values={}){
   const data=await response.json();
   if(!response.ok)throw Error(typeof data.detail==="string"?data.detail:"收藏操作失败");
   if(["add","update","remove"].includes(operation))collectionChanged=true;
+  if(!["albums","list","detail"].includes(operation)){collectionPanels.clear();collectionRevision++;}
   return data;
 }
 
@@ -9082,7 +9133,8 @@ function collectionGo(albumId,imageId=null,kind=collectionPage.kind,{replace=fal
     return;
   }
   settleSurfaceTransition();
-  pushHomeEntry({view:"collection",albumId,imageId,kind,scroll:0,
+  const saved=replace&&!albumId&&!imageId?collectionPanels.get(kind)?.page:null;
+  pushHomeEntry({view:"collection",albumId,imageId,kind,scroll:saved?.scroll??0,loaded:saved?.loaded??0,tabTransition:replace&&!albumId&&!imageId&&kind!==collectionPage.kind,
     exitDepth:collectionPage.exitDepth,returnView:collectionPage.returnView},{replace});
   showView();
 }
@@ -9106,13 +9158,23 @@ function collectionBack(){
 document.querySelector("#collectionBack").onclick=collectionBack;
 
 async function renderCollection(entry){
+  rememberCollectionPanel();
   collectionThumbnailAbort.abort();
   collectionThumbnailAbort=new AbortController();
   collectionThumbnailObserver?.disconnect();
   collectionThumbnailTried.clear();
   const serial=++collectionRenderId;
   collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",listReturn:entry?.listReturn??false,exitDepth:entry?.exitDepth??Math.max(0,(entry?.depth??0)-1),returnView:entry?.returnView??"home",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
-  const page={...collectionPage};
+  const page=collectionPage;
+  const desiredLoaded=page.loaded;
+  const photos=[];
+  const cached=!page.albumId&&!page.imageId?collectionPanels.get(page.kind):null;
+  if(cached){
+    const fragment=document.createDocumentFragment();fragment.append(...cached.nodes);
+    page.resumed=true;
+    mountCollection(fragment,page,serial,cached.photos,!!entry?.tabTransition);
+    return;
+  }
   if(!collectionContent.children.length)collectionContent.append(collectionNode("p","正在读取收藏…","muted"));
   try{
     const albums=await collectionRequest("albums");
@@ -9165,7 +9227,7 @@ async function renderCollection(entry){
       form.append(collectionButton("保存",async()=>{
         await collectionRequest("update",{id:item.id,name:name.value,album_id:Number(albumInput.value),tags:tags.value.split(/[、,，]/).map(t=>t.trim()).filter(Boolean),thought:thought.value,...(cover!==undefined?{cover}:{})});
         showMemoryToast("收藏信息已保存");
-        await renderCollection({...page,albumId:Number(albumInput.value),scroll:views.collection.scrollTop});
+        await renderCollection({...page,albumId:Number(albumInput.value),scroll:collectionContent.scrollTop});
       }));
       form.addEventListener("submit",event=>event.preventDefault());
       const editor=collectionNode("details","","collection-edit-details");
@@ -9184,14 +9246,13 @@ async function renderCollection(entry){
       }));
     }else if(album || page.kind==="work"){
       collectionTitle.textContent=album?.name||"收藏馆";
-      if(!album)body.append(collectionTabs(page),collectionMenu(page));
+
       if(album)body.append(collectionButton("重命名"+(page.kind==="work"?"分类":"相册"),async()=>{
         const name=window.prompt("相册名称",album.name)?.trim();
         if(name){await collectionRequest("rename_album",{id:album.id,name});await renderCollection(page);}
       }));
       const listing=collectionNode("div","","collection-dates");
-      let date="", grid=null;
-      if(page.kind==="image")collectionVisiblePhotos=[];
+      let date="", grid=null, columns=[], columnIndex=0;
       if(page.kind==="work"){
         const filters=collectionNode("div","","collection-controls");
         if(album)filters.append(collectionButton("全部作品",()=>collectionGo(null,null,"work")));
@@ -9205,29 +9266,35 @@ async function renderCollection(entry){
         loading=true;
         try{
           const result=await collectionRequest("list",{album_id:album?.id??null,kind:page.kind,before_id:before,limit:50});
-          if(serial!==collectionRenderId)return;
+          if(serial!==collectionRenderId&&!listing.isConnected)return;
           for(const item of result.items){
-            if(page.kind==="image")collectionVisiblePhotos.push(item);
+            if(page.kind==="image")photos.push(item);
             const day=page.kind==="work"?"作品":new Date(item.created_at).toLocaleDateString("zh-CN");
-            if(day!==date){date=day;grid=collectionNode("div","",page.kind==="work"?"collection-photo-grid collection-work-grid":"collection-photo-grid");listing.append(collectionNode("h2",day),grid);}
-            const card=collectionButton("",()=>page.kind==="work"?collectionGo(album?.id??null,item.id,page.kind):openImageViewer(item.url,item.name,collectionVisiblePhotos.map(photo=>photo.url),collectionVisiblePhotos.findIndex(photo=>photo.id===item.id),collectionVisiblePhotos.slice()),"collection-card");
+            if(day!==date){
+              date=day;columnIndex=0;
+              grid=collectionNode("div","",page.kind==="work"?"collection-photo-grid collection-work-grid":"collection-photo-grid");
+              columns=[collectionNode("div","","collection-photo-column"),collectionNode("div","","collection-photo-column")];
+              grid.append(...columns);listing.append(collectionNode("h2",day),grid);
+            }
+            const card=collectionButton("",()=>page.kind==="work"?collectionGo(album?.id??null,item.id,page.kind):openImageViewer(item.url,item.name,photos.map(photo=>photo.url),photos.findIndex(photo=>photo.id===item.id),photos.slice()),"collection-card");
             card.append(page.kind==="work"?collectionWorkCover(item):collectionImage(item.id,item.name));
             const title=collectionDisplayTitle(item);
             if(title)card.append(collectionNode("p",title));
             card.setAttribute("aria-label",title||(page.kind==="work"?"查看作品":"查看原图"));
-            grid.append(card);
+            columns[columnIndex++%2].append(card);
           }
-          loaded+=result.items.length;collectionPage.loaded=loaded;
+          loaded+=result.items.length;page.loaded=loaded;
+          if(listing.isConnected)collectionPage.loaded=loaded;
           before=result.next_before_id;more.hidden=!before;
           if(!listing.children.length)listing.append(collectionNode("p","这里还没有珍藏。","muted"));
         }finally{loading=false;}
       }
       await load();
-      while(before && loaded<page.loaded && serial===collectionRenderId)await load();
+      while(before && loaded<desiredLoaded && serial===collectionRenderId)await load();
       body.append(listing,more);
     }else{
       collectionTitle.textContent="收藏馆";
-      body.append(collectionTabs(page),collectionMenu(page));
+
       const grid=collectionNode("div","","collection-albums");
       for(const a of albums){
         const card=collectionButton("",()=>collectionGo(a.id),"collection-card");
@@ -9238,19 +9305,15 @@ async function renderCollection(entry){
       body.append(grid);
     }
     if(serial!==collectionRenderId||currentView()!=="collection")return;
-    collectionContent.replaceChildren(body);
-    // Images can acquire their height after the list is restored. Continue
-    // restoring only while the user has not moved away from our last position.
-    let restoredScroll=0;
-    const restoreScroll=()=>{
-      if(serial!==collectionRenderId||views.collection.scrollTop!==restoredScroll)return;
-      views.collection.scrollTop=page.scroll;
-      restoredScroll=views.collection.scrollTop;
-    };
-    views.collection.scrollTop=0;
-    restoreScroll();
-    for(const event of ["load","collection-preview-ready"])
-      collectionContent.addEventListener(event,restoreScroll,{capture:true,signal:collectionThumbnailAbort.signal});
+    // Decode existing local covers before taking transition snapshots so the
+    // incoming masonry has its real heights on its first visible frame.
+    const pending=[...body.querySelectorAll("img")].map(image=>{image.loading="eager";return image.decode?.().catch(()=>{});});
+    pending.push(...[...body.querySelectorAll(".collection-work-cover")].map(cover=>cover.previewReady));
+    let timeout;
+    await Promise.race([Promise.all(pending),new Promise(resolve=>{timeout=setTimeout(resolve,1200);})]);
+    clearTimeout(timeout);
+    if(serial!==collectionRenderId||currentView()!=="collection")return;
+    mountCollection(body,page,serial,photos,!!entry?.tabTransition);
   }catch(error){
     if(serial===collectionRenderId)collectionContent.replaceChildren(collectionNode("p",error.message,"muted"));
   }
@@ -9263,7 +9326,7 @@ document.querySelector("#collectionImport").onchange=async event=>{
     const response=await fetch(API+"/app/collections/import",{method:"POST",headers:{...auth(),"Content-Type":"application/zip"},body:file});
     const result=await response.json();
     if(!response.ok)throw Error(result.detail||"导入失败");
-    collectionChanged=true;
+    collectionChanged=true;collectionPanels.clear();collectionRevision++;
     showMemoryToast("已导入 "+result.added+" 件收藏");
     await renderCollection(collectionPage);
   }catch(error){showMemoryToast(error.message,true);}
@@ -9277,24 +9340,30 @@ async function collectChatImage(messageId,index){
 
 function collectionWorkCover(item,work){
   const cover=collectionNode("div","","collection-work-cover");
+  let ready;
+  cover.previewReady=new Promise(resolve=>{ready=resolve;});
   const caption=collectionNode("small",item.kind==="svg"?"视觉作品":"互动作品");
   cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),caption);
   function showImage(url){
     const image=collectionNode("img");image.src=url;image.alt=collectionDisplayTitle(item)||"作品预览";
     image.onload=()=>{
       cover.classList.add("has-preview");cover.replaceChildren(image);
+      ready();
       collectionContent.dispatchEvent(new Event("collection-preview-ready"));
     };
+    image.onerror=()=>ready();
     return image;
   }
   function populate(work){
+    cover.resumePreview=()=>{if(!cover.classList.contains("has-preview"))populate(work);};
     if(work?.cover){showImage(work.cover);return;}
     if(work?.kind==="svg"){
-      try{const preview=collectionNode("div");renderVisualWork(preview,work);cover.replaceChildren(...preview.childNodes);return;}catch{}
+      try{const preview=collectionNode("div");renderVisualWork(preview,work);cover.replaceChildren(...preview.childNodes);ready();return;}catch{}
     }
-    if(work?.kind!=="html-work")return;
+    if(work?.kind!=="html-work"){ready();return;}
     const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256+"&preview=3");
     image.onerror=()=>{
+      ready();
       if(currentView()!=="collection")return;
       const signal=collectionThumbnailAbort.signal;
       caption.textContent="等待生成预览";
@@ -9340,18 +9409,22 @@ function collectionWorkCover(item,work){
     };
   }
   if(work)populate(work);
-  else collectionRequest("detail",{id:item.id}).then(detail=>{item=detail;populate(detail.work);}).catch(()=>{});
+  else collectionRequest("detail",{id:item.id}).then(detail=>{item=detail;populate(detail.work);}).catch(()=>ready());
   return cover;
 }
 
 function collectionTabs(page){
   const tabs=collectionNode("nav","","collection-tabs");
   for(const [kind,label] of [["image","相册"],["work","作品"]]){
-    const button=collectionButton(label,()=>{if(page.kind!==kind)collectionGo(null,null,kind,{replace:true});},"plain-button");
+    const button=collectionButton(label,()=>{if(currentHomeEntry()?.kind!==kind)collectionGo(null,null,kind,{replace:true});},"plain-button");
+    button.dataset.kind=kind;
     button.classList.toggle("active",page.kind===kind);
     button.setAttribute("aria-pressed",String(page.kind===kind));
     tabs.append(button);
   }
+  const indicator=collectionNode("span","","collection-tab-indicator");
+  indicator.setAttribute("aria-hidden","true");
+  tabs.append(indicator);
   return tabs;
 }
 
@@ -9360,8 +9433,8 @@ function collectionMenu(page){
   menu.append(collectionNode("summary","···"));
   const controls=collectionNode("div","","collection-menu-options");
   controls.append(collectionButton(page.kind==="work"?"新建分类":"新建相册",async()=>{
-    const name=window.prompt(page.kind==="work"?"分类名称":"相册名称")?.trim();
-    if(name){await collectionRequest("create_album",{name});await renderCollection(page);}
+    const name=window.prompt(collectionPage.kind==="work"?"分类名称":"相册名称")?.trim();
+    if(name){await collectionRequest("create_album",{name});await renderCollection(collectionPage);}
   }),collectionButton("导入 ZIP",()=>{menu.open=false;document.querySelector("#collectionImport").click();}),collectionButton("导出 ZIP",async()=>{
     menu.open=false;
     const response=await fetch(API+"/app/collections/export",{headers:auth()});
