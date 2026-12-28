@@ -3833,6 +3833,9 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 }
 .chat-photo > .chat-image img { height:auto; }
 .chat-photo-tall > .chat-image img { max-height:min(328px, 46dvh); object-position:center top; }
+.human-group .chat-photo { width:fit-content; max-width:min(120px, 100%); }
+.human-group .chat-photo > .chat-image { width:auto; max-width:100%; }
+.human-group .chat-photo > .chat-image img { width:auto; height:auto; max-width:100%; max-height:160px; object-fit:contain; }
 .chat-visual-work { max-width:100%; min-width:0; overflow:hidden; }
 .chat-visual-work:has(> img) { width:200px; }
 .chat-visual-work img { display:block; width:100%; height:auto; }
