@@ -35,6 +35,31 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
     def job(self, **extra):
         return {"provider_id": "siwc", "profile_id": "fixture-model", "text": "Hello", "history": [], "attachments": [], **extra}
 
+    def test_error_messages_distinguish_failure_categories(self):
+        for code, text in [("UND_ERR_SOCKET", "网络连接中断"), ("invalid_grant", "授权凭证"),
+                           ("model_not_found", "模型权限"), ("insufficient_quota", "额度不足"),
+                           ("http_429", "频率受限"), ("http_403", "访问策略")]:
+            self.assertIn(text, str(SIWCError(code)))
+        self.assertFalse(SIWCError("UND_ERR_SOCKET").hard_pause)
+
+    async def test_transport_error_diagnostics_are_sanitized_and_persisted(self):
+        client = self.executor.siwc
+        events = [{"phase": "request_submitted", "elapsed_ms": 10},
+                  {"error": {"code": "UND_ERR_SOCKET", "type": "APIConnectionError",
+                             "cause_code": "UND_ERR_SOCKET", "status": 502,
+                             "message": "synthetic-secret", "headers": {"authorization": "secret"}}}]
+        code = "import sys;sys.stdin.read();print(" + repr("\n".join(json.dumps(e) for e in events)) + ")"
+        projections = []
+        with patch.object(client, "command", return_value=[sys.executable, "-c", code]):
+            with self.assertRaises(Exception):
+                await self.executor.execute(self.job(_projection_observer=projections.append))
+        transport = next(item["siwc_transport"] for item in projections if "siwc_transport" in item)[0]
+        self.assertEqual(transport["sdk_error"], {"code": "UND_ERR_SOCKET", "type": "APIConnectionError",
+                                                "cause_code": "UND_ERR_SOCKET", "status": 502})
+        self.assertEqual(transport["bridge_phases_ms"], {"request_submitted": 10})
+        self.assertIsNone(transport["response_headers_ms"])
+        self.assertNotIn("synthetic-secret", json.dumps(transport))
+
     def test_runtime_selection_keeps_override_and_prefers_verified_android_node(self):
         import os
         client = self.executor.siwc

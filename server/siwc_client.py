@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import shutil
 import time
@@ -27,7 +28,21 @@ class SIWCError(UpstreamModelError):
             "subscription_sharing_usage_limit_exceeded", "subscription_sharing_user_not_eligible",
             "chatpass_v2_scope_not_authorized",
         }
-        self.args = (f"ChatGPT 订阅授权：{code}。请在渠道设置检查授权及用量。",)
+        if code.startswith("UND_ERR_") or code in {"connection_error", "network_error", "ECONNRESET", "ECONNREFUSED", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT"}:
+            message = "ChatGPT 订阅网络连接中断；授权未因此判定失效。"
+        elif code in {"subscription_sharing_usage_limit_exceeded", "insufficient_quota", "quota_exceeded"}:
+            message = "ChatGPT 订阅调用额度不足，请检查订阅用量及应用限额。"
+        elif code in {"model_not_found", "model_not_available", "model_access_denied"}:
+            message = "当前 ChatGPT 连接无法使用此模型，请检查模型权限或选择可用模型。"
+        elif code in {"permission_denied", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context", "subscription_sharing_user_not_eligible", "http_403"}:
+            message = "ChatGPT 拒绝了当前权限、账号资格或访问策略，请检查连接权限。"
+        elif self.hard_pause or code == "http_401":
+            message = "ChatGPT 授权凭证或身份校验失败，请检查连接授权状态。"
+        elif code in {"http_429", "rate_limit_exceeded"}:
+            message = "ChatGPT 请求频率受限，请稍后再试。"
+        else:
+            message = "ChatGPT 订阅调用失败。"
+        self.args = (f"{message}（{code}）",)
         if code == "inference_timeout":
             self.args = ("ChatGPT 订阅推理超时，尚未收到完整回复；授权状态未因此失效。",)
         elif code == "stream_interrupted":
@@ -89,12 +104,13 @@ class SIWCClient:
         result = None
         forwarding = True
         phases = {}
+        sdk_error = None
         process_start_ms = None
         allowed_phases = {"lock_started", "lock_acquired", "credentials_ready", "request_submitted",
                           "response_headers", "first_event", "raw_first_text", "response_completed"}
 
         def consume(event):
-            nonlocal result
+            nonlocal result, sdk_error
             if "usage" in event:
                 # The reader remains alive through shutdown, inside ModelAttempt.
                 observe_stream_usage(event["usage"], event.get("model"))
@@ -109,9 +125,15 @@ class SIWCClient:
                 on_delta(event["delta"])
             if "error" in event:
                 details = event["error"]
+                sdk_error = {key: value for key in ("code", "type", "cause_code")
+                             if isinstance(value := details.get(key), str)
+                             and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", value)}
+                status = details.get("status")
+                if type(status) is int and 100 <= status <= 599:
+                    sdk_error["status"] = status
                 _LOG.warning("siwc_bridge_error operation=%s code=%s status=%s type=%s cause=%s",
-                             operation, details.get("code"), details.get("status"),
-                             details.get("type"), details.get("cause_code"))
+                             operation, sdk_error.get("code"), sdk_error.get("status"),
+                             sdk_error.get("type"), sdk_error.get("cause_code"))
                 raise SIWCError(details["code"])
             if "result" in event:
                 result = event["result"]
@@ -186,7 +208,8 @@ class SIWCClient:
                         raise
             elapsed_ms = round((loop.time() - started) * 1000)
             diagnostic = {"phase": "transport_finished", "elapsed_ms": elapsed_ms,
-                          "process_start_ms": process_start_ms, "bridge_phases_ms": phases}
+                          "process_start_ms": process_start_ms, "bridge_phases_ms": phases,
+                          "sdk_error": sdk_error}
             if on_phase:
                 on_phase(diagnostic)
             _LOG.info("siwc_transport_timing operation=%s total_ms=%s process_start_ms=%s phases_ms=%s",

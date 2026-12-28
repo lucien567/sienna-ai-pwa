@@ -1797,6 +1797,7 @@ class LocalExecutor:
                             "request": len(transport_diagnostics) + 1,
                             "total_ms": event["elapsed_ms"], "process_start_ms": event["process_start_ms"],
                             "bridge_phases_ms": times,
+                            "sdk_error": event.get("sdk_error"),
                             "lock_wait_ms": duration("lock_started", "lock_acquired"),
                             "credentials_ms": duration("lock_acquired", "credentials_ready"),
                             "response_headers_ms": duration("request_submitted", "response_headers"),
