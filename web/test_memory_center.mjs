@@ -850,12 +850,17 @@ test("the regulator and action editor save their own parameters and preserve the
   const savedHooks = [{ id: "custom", enabled: true, type: "state", drive: "reflection",
     threshold: 0.81, action: "auto", delay_minutes: 7, expires_minutes: 95, cooldown_minutes: 43 }];
   let actionSettings = { ...defaults["inner-actions"], hooks: savedHooks };
+  let conversations = [{ id: "chat-one", title: "日常聊天" }, { id: "chat-two", title: "共度周末", archived: true }];
+  let conversationListFails = false;
   const context = vm.createContext({
     document: {
       createElement: tag => new Element(tag),
       querySelector: selector => ({ "#mindSettings": root, "#mindActions": actionRoot })[selector],
     },
     fetch: async (url, request) => {
+      if (url === "/relay/app/conversations") {
+        return { ok: !conversationListFails, json: async () => conversationListFails ? { detail: "暂时离线" } : { conversations } };
+      }
       if (url === "/relay/app/memory-center/dreams/generate") {
         dreamRequests.push(request.method);
         return { ok: true, json: async () => ({ status: "succeeded" }) };
@@ -978,8 +983,15 @@ test("the regulator and action editor save their own parameters and preserve the
   const advanced = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "advanced");
   assert.equal(advanced.open, false);
   assert.equal(advanced.children[0].textContent, "模型与会话");
-  assert.equal(advanced.querySelectorAll("input").length, 1);
-  assert.equal(advanced.querySelectorAll("select").length, 1);
+  assert.equal(advanced.querySelectorAll("input").length, 0);
+  assert.equal(advanced.querySelectorAll("select").length, 2);
+  const conversationPicker = advanced.querySelectorAll("select")[1];
+  assert.equal(conversationPicker["aria-label"], "主会话");
+  assert.equal(conversationPicker.value, "");
+  assert.deepEqual(conversationPicker.children.map(option => [option.value, option.textContent]),
+    [["", "自动选择"], ["chat-one", "日常聊天"], ["chat-two", "共度周末"]]);
+  conversationPicker.value = "chat-two";
+  conversationPicker.handlers.change();
   assert.ok(!actionRoot.querySelectorAll("button").some(node => node.textContent === "新增 Hook"));
   assert.ok(!actionRoot.querySelectorAll("details").some(node => node.dataset.group === "other"));
   for (const kind of ["actions", "limits", "schedule", "night"]) {
@@ -1024,7 +1036,7 @@ test("the regulator and action editor save their own parameters and preserve the
   dailyLimit.value = "12";
   dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
-  const expected = { ...defaults["inner-actions"], daily_limit: 12, action_cooldown: 35, request_limit: 6, daily_request_limit: 30, ...selection };
+  const expected = { ...defaults["inner-actions"], daily_limit: 12, action_cooldown: 35, request_limit: 6, daily_request_limit: 30, conversation_id: "chat-two", ...selection };
   delete expected.enabled;
   delete expected.hooks;
   assert.deepEqual(actionSettings.hooks, savedHooks);
@@ -1036,6 +1048,31 @@ test("the regulator and action editor save their own parameters and preserve the
   assert.equal(actionSettings.enabled, false);
   assert.equal(actionSettings.model_provider, "follow");
   assert.equal(actionSettings.action_cooldown, 30);
+  actionSettings.conversation_id = "chat-one";
+  await click("重新读取", actionRoot);
+  let currentPicker = actionRoot.querySelectorAll("select").find(node => node["aria-label"] === "主会话");
+  assert.equal(currentPicker.value, "chat-one");
+  conversations = [];
+  await click("重新读取", actionRoot);
+  currentPicker = actionRoot.querySelectorAll("select").find(node => node["aria-label"] === "主会话");
+  assert.equal(currentPicker.value, "chat-one");
+  assert.equal(currentPicker["aria-invalid"], "true");
+  assert.ok(actionRoot.querySelectorAll("small").some(node => node.textContent.includes("请重新选择")));
+  const beforeMissingSave = writes.length;
+  await click("保存配置", actionRoot);
+  assert.equal(writes.length, beforeMissingSave);
+  currentPicker.value = "";
+  currentPicker.handlers.change();
+  await click("保存配置", actionRoot);
+  assert.equal(actionSettings.conversation_id, "");
+  actionSettings.conversation_id = "chat-one";
+  conversationListFails = true;
+  await click("重新读取", actionRoot);
+  currentPicker = actionRoot.querySelectorAll("select").find(node => node["aria-label"] === "主会话");
+  assert.equal(currentPicker.value, "chat-one");
+  assert.equal(currentPicker.disabled, true);
+  assert.ok(actionRoot.querySelectorAll("small").some(node => node.textContent.includes("已保留原选择")));
+
   assert.equal(Object.hasOwn(writes.at(-1).settings, "hooks"), false);
   assert.deepEqual(actionSettings.hooks, savedHooks);
   await click("运行记录", actionRoot);
