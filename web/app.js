@@ -1,12 +1,13 @@
-const FRONTEND_BUILD = "2360714920568634837";
-import { createSummaryUi } from "./summary-ui.js?v=2360714920568634837";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2360714920568634837";
-import { renderMarkdown } from "./markdown.js?v=2360714920568634837";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2360714920568634837";
-import { createReadingRoom } from "./reading.js?v=2360714920568634837";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2360714920568634837";
-import { createVoiceSettings } from "./voice-settings.js?v=2360714920568634837";
-import { installSelectSheet } from "./select-sheet.js?v=2360714920568634837";
+const FRONTEND_BUILD = "8639225681795866296";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=8639225681795866296";
+import { createSummaryUi } from "./summary-ui.js?v=8639225681795866296";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8639225681795866296";
+import { renderMarkdown } from "./markdown.js?v=8639225681795866296";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=8639225681795866296";
+import { createReadingRoom } from "./reading.js?v=8639225681795866296";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8639225681795866296";
+import { createVoiceSettings } from "./voice-settings.js?v=8639225681795866296";
+import { installSelectSheet } from "./select-sheet.js?v=8639225681795866296";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -25,6 +26,7 @@ const ROUTES = [
   ["claude_code_cli", "Claude Code CLI", "claude"],
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
+  ["siwc", "ChatGPT 订阅 · SIWC", "claude"],
 ];
 let login;
 const startup = document.querySelector("#startup");
@@ -185,7 +187,7 @@ function transitionSurface(update, { direction = "forward", target = null } = {}
     }
   };
   if (!document.startViewTransition) { incoming(); return; }
-  const scoped = target && target.closest("#memoryView") && !target.classList.contains("view");
+  const scoped = target && target.closest("#memoryView, #collectionView") && !target.classList.contains("view");
   const originalName = scoped ? target.style.viewTransitionName : "";
   if (scoped) target.style.viewTransitionName = "home-navigation-content";
   root.dataset.surfaceMotion = direction;
@@ -565,6 +567,7 @@ function go(view,detail={}){
   if(view===currentView()&&renderedView===view&&(!Object.keys(detail).length||(view==="settings"&&detail.category===activeSettingsCategory)||(view==="memory"&&detail.page===memoryPage)))return;
   const page={view,...detail};
   if(view==="settings")Object.assign(page,{category:detail.category??"",kind:detail.kind??modelManagerKind,mode:detail.mode??"use",returnView:detail.returnView??currentView()});
+  if(view==="collection")Object.assign(page,{exitDepth:currentHomeEntry()?.depth??0,returnView:currentView()});
   if(view==="memory")Object.assign(page,{page:detail.page??"overview",returnView:detail.returnView??currentView()});
   pushHomeEntry(page);showView();
 }
@@ -577,7 +580,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2360714920568634837";
+import { createMindUI } from "./mind-ui.js?v=8639225681795866296";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -2962,7 +2965,7 @@ function activeChatModel() {
     model: profile?.model || "",
     display_name: profile?.display_name || profile?.model || (providerId === "claude_code_cli" ? "Claude Code 默认" : "模型默认"),
     provider_label: route?.[1] || providerId,
-    reasoning_effort: "",
+    reasoning_effort: providerId === "siwc" ? profile?.reasoning_effort || profile?.default_reasoning_effort || "" : "",
   };
 }
 
@@ -2982,8 +2985,27 @@ function modelConnectionLabel(config, profile) {
 
 const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
 
+function siwcModelLabel(profile) {
+  const status = [];
+  if (profile.visibility === "hide") status.push("服务端隐藏");
+  if (profile.supported_in_api === false) status.push("目录标记不支持 API");
+  else if (profile.supported_in_api !== true) status.push("API 支持未声明");
+  return [profile.display_name || profile.model, ...status].join(" · ");
+}
+
+function siwcModelOptions(profiles) {
+  return [false, true].flatMap(hidden => {
+    const items = profiles.filter(profile => (profile.visibility === "hide") === hidden);
+    if (!items.length) return [];
+    const group = document.createElement("optgroup");
+    group.label = hidden ? "服务端隐藏模型" : "服务端模型目录";
+    group.append(...items.map(profile => new Option(siwcModelLabel(profile), profile.id)));
+    return [group];
+  });
+}
+
 function availableChatModels(purpose = "chat") {
-  // A configured hidden model can be reselected; the catalog's ordinary discovery list stays filtered.
+  // Codex retains its existing discovery rules; SIWC uses the full service catalog below.
   const configured = purpose === "chat" ? [
     chatModelSettings.resolved_model, chatModelSettings.default_model,
     ...Object.keys(chatModelSettings.reasoning_efforts || {}),
@@ -3010,12 +3032,13 @@ function availableChatModels(purpose = "chat") {
       continue;
     }
     for (const profile of config.profiles || []) {
-      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
+      if (!profile.model || !(config.provider_id === "siwc" ? config.authorization?.sharing : profile.api_key_configured) || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
       items.push({
         provider_id: config.provider_id,
         profile_id: profile.id,
         model: profile.model,
-        display_name: profile.display_name || profile.model,
+        display_name: config.provider_id === "siwc" ? siwcModelLabel(profile) : profile.display_name || profile.model,
+        ...(config.provider_id === "siwc" ? {visibility: profile.visibility, supported_in_api: profile.supported_in_api} : {}),
         purpose: profile.purpose,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
         connection_label: modelConnectionLabel(config, profile),
@@ -3105,12 +3128,13 @@ function renderModelSheet(filter = "") {
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const groups = new Map();
   for (const item of items) {
-    const key = item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id;
-    if (!groups.has(key)) groups.set(key, {label: item.connection_label || item.provider_label, items: []});
+    const hidden = item.provider_id === "siwc" && item.visibility === "hide";
+    const key = (item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id) + (hidden ? ":hidden" : "");
+    if (!groups.has(key)) groups.set(key, {label: (item.connection_label || item.provider_label) + (hidden ? " · 服务端隐藏" : ""), items: []});
     groups.get(key).items.push(item);
   }
   if (!groups.has(modelProviderFilter)) modelProviderFilter = "";
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : active.provider_id === "siwc" ? activeExternalProfile("siwc") : null;
   const efforts = capability?.supported_reasoning_efforts || [];
   const signature = JSON.stringify([query, active, items, efforts, modelProviderFilter]);
   if (signature === modelSheetSignature) return;
@@ -3171,6 +3195,7 @@ function renderModelSheet(filter = "") {
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
+      : active.provider_id === "siwc" ? "服务端目录未声明该模型的思考档位，将使用服务端默认值。"
       : "这个 Provider 暂未接入可验证的思考强度，保持模型默认。";
     const button = document.createElement("button");
     button.type = "button";
@@ -3180,7 +3205,9 @@ function renderModelSheet(filter = "") {
     reasoning.replaceChildren(button);
     return;
   }
-  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
+  hint.textContent = active.provider_id === "siwc"
+    ? `仅显示目录为 ${active.display_name} 声明的档位，下一轮生效；实际调用权限以服务端返回为准。`
+    : `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
   reasoning.replaceChildren(...efforts.map(effort => {
     const button = document.createElement("button");
     button.type = "button";
@@ -3205,7 +3232,7 @@ async function switchChatProvider(item) {
     if (!response.ok) throw new Error(result.error || "模型切换失败");
     chatModelSettings = result.chat_model;
   }
-  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
+  if (["anthropic_compatible", "openai_compatible", "siwc"].includes(item.provider_id) && item.profile_id) {
     const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
     if (!response.ok) throw new Error("模型配置切换失败。");
     settingsData = (await response.json()).claude;
@@ -3243,17 +3270,22 @@ async function selectChatModel(item, button) {
 async function saveReasoningEffort(effort, button) {
   if (modelSwitchPending) return;
   modelSwitchPending = true;
-  const previous = chatModelSettings.reasoning_effort;
+  const active = activeChatModel();
+  const previous = active.provider_id === "siwc" ? active.reasoning_effort : chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
-    const response = await fetch(`${API}/app/settings/chat-model`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reasoning_effort: effort }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "思考强度保存失败");
-    chatModelSettings = result.chat_model;
+    if (active.provider_id === "siwc") {
+      await siwcRequest("/reasoning", "PUT", {model: active.model, effort});
+    } else {
+      const response = await fetch(`${API}/app/settings/chat-model`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reasoning_effort: effort }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "思考强度保存失败");
+      chatModelSettings = result.chat_model;
+    }
     updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
     // Selection only changes after the server confirms it; the library watcher has a short window.
@@ -3457,7 +3489,9 @@ function renderModelConnectionOverview() {
   const profiles = [];
   const connections = new Map();
   for (const [id, label] of ROUTES) {
-    if (["openai_compatible", "anthropic_compatible"].includes(id)) {
+    if (id === "siwc") {
+      if (modelManagerKind === "llm" || modelManagerMode === "manage") profiles.push({provider:id, type:label, id:"", name:"ChatGPT 订阅 · SIWC", sub:settingsData.find(item => item.provider_id === id)?.authorization?.sharing ? "已授权 · 管理模型和推理级别" : "登录或重新授权", current:providerId === id});
+    } else if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
         if (modelManagerMode === "use" && (profile.model_kind || "llm") !== modelManagerKind) continue;
@@ -3513,6 +3547,7 @@ function renderModelConnectionOverview() {
       if(settingsProvider.disabled||modelSwitchPending)return;
       if(modelManagerMode==="use"){
         if(profile.provider==="codex"){await openModelSheet();return;}
+        if(profile.provider==="siwc"){openModelEditor("siwc");return;}
         modelSwitchPending=true;button.disabled=true;
         const status=document.querySelector("#modelSelectionStatus");
         try{
@@ -3579,7 +3614,7 @@ function renderModelConnectionOverview() {
   useButton.classList.toggle("hidden", isNew);
   useButton.textContent = selected?.model_kind && selected.model_kind !== "llm"
     ? `设为${MODEL_KIND_LABELS[selected.model_kind]}模型` : "切换对话到此模型";
-  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
+  useButton.disabled = (selectedProvider === "siwc" && (!selected || !settingsData.find(item => item.provider_id === "siwc")?.authorization?.sharing)) || settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
 }
 
 function modelDeleteButton(label, provider, scope, identifier) {
@@ -3692,6 +3727,8 @@ function showProviderFields(profileId) {
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
   document.querySelector("#settingsProfile").value = profileId ?? config?.active_profile_id ?? "";
   showProfileFields();
+  document.querySelector("#siwcFields").classList.toggle("hidden", provider !== "siwc");
+  if (provider === "siwc") renderSIWC();
   settingsMessage.textContent = "";
 }
 
@@ -3741,6 +3778,15 @@ function selectSharedModelConnection(value) {
 }
 
 function showProfileFields() {
+  document.querySelector("#siwcFields").classList.toggle("hidden", settingsProvider.value !== "siwc");
+  document.querySelector("#saveSettings").classList.toggle("hidden", settingsProvider.value === "siwc");
+  if (settingsProvider.value === "siwc") {
+    document.querySelector("#settingsProviderRow").classList.remove("hidden");
+    document.querySelector("#modelEditTitle").textContent = "ChatGPT 订阅授权";
+    renderSIWC();
+    renderModelConnectionOverview();
+    return;
+  }
   sourceModelProfileId = "";
   apiKey.value = "";
   const config = settingsData.find(item => item.provider_id === settingsProvider.value);
@@ -5868,6 +5914,79 @@ imageTestResume.onclick = () => {
 imageTestReferencePick.onclick = () => imageTestReferenceInput.click();
 imageTestReferenceInput.addEventListener("change", () => { void addImageTestReferenceFiles(imageTestReferenceInput); });
 imageForm.elements.edit_enabled.addEventListener("change", updateImageTestReferenceState);
+
+let siwcPoll = null;
+function renderSIWC() {
+  const config = settingsData.find(item => item.provider_id === "siwc");
+  const authorization = config?.authorization || {};
+  const labels = {connected:"已连接", disconnected:"未授权", connecting:"等待浏览器授权", reauth_required:"授权已失效，请重新授权"};
+  document.querySelector("#siwcStatus").textContent = `${labels[authorization.status] || "未授权"}${authorization.sharing ? " · ChatGPT plan usage 已开启" : " · 未开启订阅调用"}${authorization.error ? " · " + authorization.error : ""}`;
+  document.querySelector("#siwcLogin").textContent = authorization.status === "connecting" ? "重新开始 ChatGPT 授权" : "Continue with ChatGPT";
+  if (authorization.status === "connecting" && !siwcPoll) siwcPoll = setTimeout(pollSIWC, 2000);
+  const selected = document.querySelector("#settingsProfile").value || config?.active_profile_id || "";
+  const profileSelect = document.querySelector("#settingsProfile");
+  profileSelect.replaceChildren(new Option("选择模型", ""), ...siwcModelOptions(config?.profiles || []));
+  profileSelect.value = selected;
+  const models = document.querySelector("#siwcModel");
+  models.replaceChildren(new Option("选择目录中的模型", ""), ...siwcModelOptions(config?.profiles || []));
+  models.value = selected;
+  const profile = config?.profiles?.find(p => p.id === selected);
+  const efforts = document.querySelector("#siwcReasoning");
+  efforts.replaceChildren(new Option(profile?.default_reasoning_effort ? `服务端默认 · ${profile.default_reasoning_effort}` : "服务端默认", ""), ...(profile?.supported_reasoning_efforts || []).map(e => new Option(REASONING_LABELS[e] || e, e)));
+  efforts.value = profile?.reasoning_effort || "";
+  efforts.disabled = !profile || !authorization.sharing;
+  document.querySelector("#siwcLogout").disabled = authorization.status === "disconnected";
+  document.querySelector("#siwcModels").disabled = !authorization.sharing;
+  document.querySelector("#useProvider").disabled = !profile || !authorization.sharing || modelSwitchPending;
+}
+async function siwcRequest(path, method = "POST", body) {
+  const response = await fetch(`${API}/app/settings/siwc${path}`, {method, headers:{"Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "订阅授权操作失败");
+  if (result.claude) settingsData = result.claude;
+  return result;
+}
+async function pollSIWC() {
+  clearTimeout(siwcPoll);siwcPoll = null;
+  try {
+    const result = await siwcRequest("", "GET");
+    const config = settingsData.find(item => item.provider_id === "siwc");
+    if (config) config.authorization = result;
+    renderSIWC();
+    if (result.status === "connecting") return;
+    document.querySelector("#siwcAuthorize").classList.add("hidden");
+    if (result.sharing) {await siwcRequest("/models"); renderSIWC(); renderModelConnectionOverview();}
+  } catch(error) {settingsMessage.textContent = error.message;}
+}
+document.querySelector("#siwcLogin").addEventListener("click", async () => {
+  const button = document.querySelector("#siwcLogin");button.disabled = true;
+  clearTimeout(siwcPoll);siwcPoll = null;
+  document.querySelector("#siwcAuthorize").classList.add("hidden");
+  try {
+    const result = await siwcRequest("/login");
+    if (!result.authorization_url) throw new Error(result.error || "未能建立授权，请重试");
+    const link = document.querySelector("#siwcAuthorize");
+    link.href = result.authorization_url;link.classList.remove("hidden");
+    settingsMessage.textContent = "请在同一个手机浏览器中打开此新链接并完成授权。完成后可关闭授权页，小家会自动检查状态；若会话失效，请重新开始授权。";
+    clearTimeout(siwcPoll);siwcPoll = setTimeout(pollSIWC, 2000);
+  } catch(error) {settingsMessage.textContent = error.message;} finally {button.disabled = false;}
+});
+document.querySelector("#siwcLogout").addEventListener("click", async () => {
+  clearTimeout(siwcPoll);siwcPoll = null;
+  try {await siwcRequest("/logout");} catch(error) {settingsMessage.textContent = error.message;}
+  document.querySelector("#siwcAuthorize").classList.add("hidden");
+  await pollSIWC();
+});
+document.querySelector("#siwcModels").addEventListener("click", async () => {
+  try {await siwcRequest("/models");renderSIWC();renderModelConnectionOverview();} catch(error) {settingsMessage.textContent = error.message;}
+});
+document.querySelector("#siwcModel").addEventListener("change", event => {
+  document.querySelector("#settingsProfile").value = event.target.value;renderSIWC();
+});
+document.querySelector("#siwcReasoning").addEventListener("change", async event => {
+  try {await siwcRequest("/reasoning", "PUT", {model:document.querySelector("#siwcModel").value, effort:event.target.value});updateModelPill();} catch(error) {settingsMessage.textContent = error.message;}
+  renderSIWC();
+});
 const capabilityCenter = document.querySelector("#capabilityCenter");
 let capabilityData = null;
 let capabilityTab = "capabilities";
@@ -6780,7 +6899,6 @@ function renderConversationList() {
       const action = document.createElement("button");
       action.type = "button";
       action.textContent = label;
-      action.disabled = method === "DELETE" && (item.id === "main");
       action.addEventListener("click", () => manageConversation(item, method));
       menu.append(action);
     }
@@ -8633,9 +8751,11 @@ function showUploadFeedback(text, filesToSend) {
 }
 
 const completedImageUploads = new WeakMap();
+const completedChatImageUploads = new WeakMap();
 
-async function upload(file) {
-  const cached = completedImageUploads.get(file);
+async function upload(file, purpose = "original") {
+  const completed = purpose === "chat" ? completedChatImageUploads : completedImageUploads;
+  const cached = completed.get(file);
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
@@ -8657,7 +8777,7 @@ async function upload(file) {
         for (let index = 0; index < chunk.length; index += 8192) {
           binary += String.fromCharCode(...chunk.subarray(index, index + 8192));
         }
-        body = JSON.stringify({ id, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
+        body = JSON.stringify({ id, purpose, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
       } catch {
         if (offset) fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
         throw new Error(`图片编码失败 · ${size} · 请重试`);
@@ -8685,7 +8805,7 @@ async function upload(file) {
       }
       const received = offset + Math.min(128 * 1024, bytes.length - offset);
       if (received === bytes.length && result?.url) {
-        completedImageUploads.set(file, result);
+        completed.set(file, result);
         return result;
       }
       if (received < bytes.length && result?.received === received) continue;
@@ -8697,7 +8817,7 @@ async function upload(file) {
   const body = data;
   let response;
   try {
-    response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
+    response = await fetch(`${API}/app/upload?purpose=${purpose}&name=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": type ? "application/json" : file.type || "application/octet-stream" },
       body,
@@ -8993,11 +9113,66 @@ let collectionPage = { albumId: null, imageId: null, kind:"image", scroll:0,load
 let collectionVisiblePhotos=[];
 let collectionChanged=false;
 let collectionRenderId = 0;
+let collectionThumbnailQueue = Promise.resolve();
+let collectionThumbnailAbort = new AbortController();
+let collectionThumbnailObserver;
+const collectionThumbnailTargets = new WeakMap();
+const collectionThumbnailTried = new Set();
 const collectionContent = document.querySelector("#collectionContent");
 const collectionTitle = document.querySelector("#collectionTitle");
+const collectionToolbar = document.querySelector("#collectionToolbar");
+const collectionPanels = new Map();
+let collectionMountedPage=null, collectionRevision=0, collectionMountedRevision=0;
+
+function rememberCollectionPanel(){
+  if(!collectionMountedPage||collectionMountedPage.albumId||collectionMountedPage.imageId||collectionMountedRevision!==collectionRevision)return;
+  collectionPanels.set(collectionMountedPage.kind,{page:{...collectionMountedPage,scroll:collectionContent.scrollTop},
+    nodes:[...collectionContent.childNodes],photos:collectionVisiblePhotos});
+}
+
+function mountCollection(body,page,serial,photos,animate=false){
+  const previous=collectionMountedPage;
+  const switching=animate&&previous&&!previous.albumId&&!previous.imageId&&!page.albumId&&!page.imageId&&previous.kind!==page.kind&&!activeSurfaceTransition;
+  const update=()=>{
+    if(serial!==collectionRenderId||currentView()!=="collection")return;
+    const root=!page.albumId&&!page.imageId;
+    collectionToolbar.hidden=!root;
+    if(root){
+      collectionTitle.textContent="收藏馆";
+      if(!collectionToolbar.children.length)collectionToolbar.append(collectionTabs(page),collectionMenu(page));
+      const tabs=collectionToolbar.querySelector(".collection-tabs");
+      tabs.dataset.kind=page.kind;
+      collectionToolbar.querySelector(".collection-menu").open=false;
+      collectionToolbar.querySelector(".collection-menu button").textContent=page.kind==="work"?"新建分类":"新建相册";
+      for(const button of tabs.querySelectorAll("button")){
+        const active=button.dataset.kind===page.kind;
+        button.classList.toggle("active",active);
+        button.setAttribute("aria-pressed",String(active));
+      }
+    }
+    collectionContent.replaceChildren(body);
+    collectionMountedPage=collectionPage=page;
+    collectionMountedRevision=collectionRevision;
+    collectionVisiblePhotos=photos;
+    let restoredScroll=0;
+    const restoreScroll=()=>{
+      if(serial!==collectionRenderId||collectionContent.scrollTop!==restoredScroll)return;
+      collectionContent.scrollTop=page.scroll;
+      restoredScroll=collectionContent.scrollTop;
+    };
+    collectionContent.scrollTop=0;
+    restoreScroll();
+    for(const event of ["load","collection-preview-ready"])
+      collectionContent.addEventListener(event,restoreScroll,{capture:true,signal:collectionThumbnailAbort.signal});
+    if(page.resumed)for(const cover of collectionContent.querySelectorAll(".collection-work-cover"))cover.resumePreview?.();
+  };
+  if(switching)transitionSurface(update,{direction:page.kind==="work"?"tab-forward":"tab-back",target:collectionContent});
+  else update();
+}
 
 function collectionNavigationState(){
-  return {...collectionPage,scroll:views.collection.scrollTop};
+  const {resumed,tabTransition,...page}=collectionPage;
+  return {...page,scroll:collectionContent.scrollTop};
 }
 
 async function collectionRequest(operation, values={}){
@@ -9007,6 +9182,7 @@ async function collectionRequest(operation, values={}){
   const data=await response.json();
   if(!response.ok)throw Error(typeof data.detail==="string"?data.detail:"收藏操作失败");
   if(["add","update","remove"].includes(operation))collectionChanged=true;
+  if(!["albums","list","detail"].includes(operation)){collectionPanels.clear();collectionRevision++;}
   return data;
 }
 
@@ -9035,19 +9211,62 @@ function collectionImage(id,name,thumbnail=true){
   image.decoding="async";
   return image;
 }
-function collectionGo(albumId,imageId=null,kind=collectionPage.kind){
-  go("collection",{albumId,imageId,kind,scroll:0});
+function collectionDisplayTitle(item){
+  const title=(item.name||"").trim();
+  if(!title||/^(?:互动作品|HTML(?:\s*作品)?|SVG(?:\s*作品)?|图片|收藏图片|未命名(?:作品|图片)?|无标题|image|photo|picture|untitled|attachment)$/i.test(title))return "";
+  if(item.kind!=="image")return title;
+  if(/\.(?:png|jpe?g|gif|webp|avif|heic|bmp|svg)$/i.test(title))return "";
+  if(/^(?:[a-f\d]{16,}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|\d{8,}|(?:image|img|photo|picture|attachment|generated|图片|图像|生成图片)[\s_-]*\d[\w-]*)$/i.test(title))return "";
+  return title;
+}
+function collectionGo(albumId,imageId=null,kind=collectionPage.kind,{replace=false}={}){
+  if(currentView()!=="collection"){
+    go("collection",{albumId,imageId,kind,scroll:0,listReturn:!!imageId});
+    return;
+  }
+  settleSurfaceTransition();
+  const saved=replace&&!albumId&&!imageId?collectionPanels.get(kind)?.page:null;
+  pushHomeEntry({view:"collection",albumId,imageId,kind,scroll:saved?.scroll??0,loaded:saved?.loaded??0,tabTransition:replace&&!albumId&&!imageId&&kind!==collectionPage.kind,
+    exitDepth:collectionPage.exitDepth,returnView:collectionPage.returnView},{replace});
+  showView();
 }
 function collectionBack(){
-  navigationBack(()=>collectionPage.imageId?collectionGo(collectionPage.albumId):
-    collectionPage.albumId?collectionGo(null):go("home"));
+  if(collectionPage.imageId&&collectionPage.listReturn){
+    collectionGo(collectionPage.albumId,null,collectionPage.kind,{replace:true});
+    return;
+  }
+  if(collectionPage.imageId||collectionPage.albumId){
+    navigationBack(()=>collectionGo(collectionPage.imageId?collectionPage.albumId:null));
+    return;
+  }
+  if(closeTopHomeDialog())return;
+  settleSurfaceTransition();
+  const entry=currentHomeEntry();
+  const steps=(entry?.depth??0)-collectionPage.exitDepth;
+  if(steps>0){rememberHomeEntry();window.history.go(-steps);return;}
+  fallbackNavigation=true;
+  try{go(collectionPage.returnView||"home");}finally{fallbackNavigation=false;}
 }
 document.querySelector("#collectionBack").onclick=collectionBack;
 
 async function renderCollection(entry){
+  rememberCollectionPanel();
+  collectionThumbnailAbort.abort();
+  collectionThumbnailAbort=new AbortController();
+  collectionThumbnailObserver?.disconnect();
+  collectionThumbnailTried.clear();
   const serial=++collectionRenderId;
-  collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
-  const page={...collectionPage};
+  collectionPage={albumId:entry?.albumId??null,imageId:entry?.imageId??null,kind:entry?.kind??"image",listReturn:entry?.listReturn??false,exitDepth:entry?.exitDepth??Math.max(0,(entry?.depth??0)-1),returnView:entry?.returnView??"home",scroll:entry?.scroll??0,loaded:entry?.loaded??0};
+  const page=collectionPage;
+  const desiredLoaded=page.loaded;
+  const photos=[];
+  const cached=!page.albumId&&!page.imageId?collectionPanels.get(page.kind):null;
+  if(cached){
+    const fragment=document.createDocumentFragment();fragment.append(...cached.nodes);
+    page.resumed=true;
+    mountCollection(fragment,page,serial,cached.photos,!!entry?.tabTransition);
+    return;
+  }
   if(!collectionContent.children.length)collectionContent.append(collectionNode("p","正在读取收藏…","muted"));
   try{
     const albums=await collectionRequest("albums");
@@ -9070,7 +9289,9 @@ async function renderCollection(entry){
         open.append(picture);
         body.append(open);
       }
-      body.append(collectionNode("h2",item.name,"collection-detail-title"),collectionNode("p",formatMemoryTime(item.created_at),"muted"));
+      const title=collectionDisplayTitle(item);
+      if(title)body.append(collectionNode("h2",title,"collection-detail-title"));
+      body.append(collectionNode("p",formatMemoryTime(item.created_at),"muted"));
       const note=collectionNode("details","","collection-letter");
       note.append(collectionNode("summary","收藏感想"),collectionNode("p",item.thought||"还没有写下感想。"));
       body.append(note);
@@ -9098,7 +9319,7 @@ async function renderCollection(entry){
       form.append(collectionButton("保存",async()=>{
         await collectionRequest("update",{id:item.id,name:name.value,album_id:Number(albumInput.value),tags:tags.value.split(/[、,，]/).map(t=>t.trim()).filter(Boolean),thought:thought.value,...(cover!==undefined?{cover}:{})});
         showMemoryToast("收藏信息已保存");
-        await renderCollection({...page,albumId:Number(albumInput.value),scroll:views.collection.scrollTop});
+        await renderCollection({...page,albumId:Number(albumInput.value),scroll:collectionContent.scrollTop});
       }));
       form.addEventListener("submit",event=>event.preventDefault());
       const editor=collectionNode("details","","collection-edit-details");
@@ -9117,14 +9338,13 @@ async function renderCollection(entry){
       }));
     }else if(album || page.kind==="work"){
       collectionTitle.textContent=album?.name||"收藏馆";
-      if(!album)body.append(collectionTabs(page),collectionMenu(page));
+
       if(album)body.append(collectionButton("重命名"+(page.kind==="work"?"分类":"相册"),async()=>{
         const name=window.prompt("相册名称",album.name)?.trim();
         if(name){await collectionRequest("rename_album",{id:album.id,name});await renderCollection(page);}
       }));
       const listing=collectionNode("div","","collection-dates");
-      let date="", grid=null;
-      if(page.kind==="image")collectionVisiblePhotos=[];
+      let date="", grid=null, columns=[], columnIndex=0;
       if(page.kind==="work"){
         const filters=collectionNode("div","","collection-controls");
         if(album)filters.append(collectionButton("全部作品",()=>collectionGo(null,null,"work")));
@@ -9138,26 +9358,35 @@ async function renderCollection(entry){
         loading=true;
         try{
           const result=await collectionRequest("list",{album_id:album?.id??null,kind:page.kind,before_id:before,limit:50});
-          if(serial!==collectionRenderId)return;
+          if(serial!==collectionRenderId&&!listing.isConnected)return;
           for(const item of result.items){
-            if(page.kind==="image")collectionVisiblePhotos.push(item);
+            if(page.kind==="image")photos.push(item);
             const day=page.kind==="work"?"作品":new Date(item.created_at).toLocaleDateString("zh-CN");
-            if(day!==date){date=day;grid=collectionNode("div","",page.kind==="work"?"collection-grid collection-work-grid":"collection-grid");listing.append(collectionNode("h2",day),grid);}
-            const card=collectionButton("",()=>page.kind==="work"?collectionGo(album?.id??null,item.id,page.kind):openImageViewer(item.url,item.name,collectionVisiblePhotos.map(photo=>photo.url),collectionVisiblePhotos.findIndex(photo=>photo.id===item.id),collectionVisiblePhotos.slice()),"collection-card");
-            card.append(page.kind==="work"?collectionWorkCover(item):collectionImage(item.id,item.name),collectionNode("p",item.name));
-            grid.append(card);
+            if(day!==date){
+              date=day;columnIndex=0;
+              grid=collectionNode("div","",page.kind==="work"?"collection-photo-grid collection-work-grid":"collection-photo-grid");
+              columns=[collectionNode("div","","collection-photo-column"),collectionNode("div","","collection-photo-column")];
+              grid.append(...columns);listing.append(collectionNode("h2",day),grid);
+            }
+            const card=collectionButton("",()=>page.kind==="work"?collectionGo(album?.id??null,item.id,page.kind):openImageViewer(item.url,item.name,photos.map(photo=>photo.url),photos.findIndex(photo=>photo.id===item.id),photos.slice()),"collection-card");
+            card.append(page.kind==="work"?collectionWorkCover(item):collectionImage(item.id,item.name));
+            const title=collectionDisplayTitle(item);
+            if(title)card.append(collectionNode("p",title));
+            card.setAttribute("aria-label",title||(page.kind==="work"?"查看作品":"查看原图"));
+            columns[columnIndex++%2].append(card);
           }
-          loaded+=result.items.length;collectionPage.loaded=loaded;
+          loaded+=result.items.length;page.loaded=loaded;
+          if(listing.isConnected)collectionPage.loaded=loaded;
           before=result.next_before_id;more.hidden=!before;
           if(!listing.children.length)listing.append(collectionNode("p","这里还没有珍藏。","muted"));
         }finally{loading=false;}
       }
       await load();
-      while(before && loaded<page.loaded && serial===collectionRenderId)await load();
+      while(before && loaded<desiredLoaded && serial===collectionRenderId)await load();
       body.append(listing,more);
     }else{
       collectionTitle.textContent="收藏馆";
-      body.append(collectionTabs(page),collectionMenu(page));
+
       const grid=collectionNode("div","","collection-albums");
       for(const a of albums){
         const card=collectionButton("",()=>collectionGo(a.id),"collection-card");
@@ -9168,8 +9397,15 @@ async function renderCollection(entry){
       body.append(grid);
     }
     if(serial!==collectionRenderId||currentView()!=="collection")return;
-    collectionContent.replaceChildren(body);
-    views.collection.scrollTop=page.scroll;
+    // Decode existing local covers before taking transition snapshots so the
+    // incoming masonry has its real heights on its first visible frame.
+    const pending=[...body.querySelectorAll("img")].map(image=>{image.loading="eager";return image.decode?.().catch(()=>{});});
+    pending.push(...[...body.querySelectorAll(".collection-work-cover")].map(cover=>cover.previewReady));
+    let timeout;
+    await Promise.race([Promise.all(pending),new Promise(resolve=>{timeout=setTimeout(resolve,1200);})]);
+    clearTimeout(timeout);
+    if(serial!==collectionRenderId||currentView()!=="collection")return;
+    mountCollection(body,page,serial,photos,!!entry?.tabTransition);
   }catch(error){
     if(serial===collectionRenderId)collectionContent.replaceChildren(collectionNode("p",error.message,"muted"));
   }
@@ -9182,7 +9418,7 @@ document.querySelector("#collectionImport").onchange=async event=>{
     const response=await fetch(API+"/app/collections/import",{method:"POST",headers:{...auth(),"Content-Type":"application/zip"},body:file});
     const result=await response.json();
     if(!response.ok)throw Error(result.detail||"导入失败");
-    collectionChanged=true;
+    collectionChanged=true;collectionPanels.clear();collectionRevision++;
     showMemoryToast("已导入 "+result.added+" 件收藏");
     await renderCollection(collectionPage);
   }catch(error){showMemoryToast(error.message,true);}
@@ -9196,25 +9432,91 @@ async function collectChatImage(messageId,index){
 
 function collectionWorkCover(item,work){
   const cover=collectionNode("div","","collection-work-cover");
-  if(work?.cover){const image=collectionNode("img");image.src=work.cover;image.alt=item.name;cover.append(image);return cover;}
-  if(work?.kind==="svg"){
-    try{renderVisualWork(cover,work);return cover;}catch{}
+  let ready;
+  cover.previewReady=new Promise(resolve=>{ready=resolve;});
+  const caption=collectionNode("small",item.kind==="svg"?"视觉作品":"互动作品");
+  cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),caption);
+  function showImage(url){
+    const image=collectionNode("img");image.src=url;image.alt=collectionDisplayTitle(item)||"作品预览";
+    image.onload=()=>{
+      cover.classList.add("has-preview");cover.replaceChildren(image);
+      ready();
+      collectionContent.dispatchEvent(new Event("collection-preview-ready"));
+    };
+    image.onerror=()=>ready();
+    return image;
   }
-  cover.append(collectionNode("span",item.kind==="svg"?"SVG":"HTML"),collectionNode("small",item.kind==="svg"?"视觉作品":"互动作品"));
-  if(!work)collectionRequest("detail",{id:item.id}).then(detail=>{
-    if(detail.work?.cover||detail.work?.kind==="svg")cover.replaceChildren(...collectionWorkCover(item,detail.work).childNodes);
-  }).catch(()=>{});
+  function populate(work){
+    cover.resumePreview=()=>{if(!cover.classList.contains("has-preview"))populate(work);};
+    if(work?.cover){showImage(work.cover);return;}
+    if(work?.kind==="svg"){
+      try{const preview=collectionNode("div");renderVisualWork(preview,work);cover.replaceChildren(...preview.childNodes);ready();return;}catch{}
+    }
+    if(work?.kind!=="html-work"){ready();return;}
+    const image=showImage(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256+"&preview=3");
+    image.onerror=()=>{
+      ready();
+      if(currentView()!=="collection")return;
+      const signal=collectionThumbnailAbort.signal;
+      caption.textContent="等待生成预览";
+      const generate=()=>{
+        collectionThumbnailQueue=collectionThumbnailQueue.then(async()=>{
+          const key=item.id+":"+item.sha256;
+          if(signal.aborted||!cover.isConnected||currentView()!=="collection"||collectionThumbnailTried.has(key))return;
+          collectionThumbnailTried.add(key);
+          caption.textContent="正在生成预览";
+          try{
+            const png=await captureVisualWorkThumbnail(work,createVisualWorkFrame,{signal});
+            if(signal.aborted)return;
+            const response=await fetch(API+"/app/collections/thumbnail/"+item.id+"?key="+item.sha256,{
+              method:"POST",headers:{...auth(),"Content-Type":"image/png"},
+              body:Uint8Array.from(atob(png.split(",")[1]),c=>c.charCodeAt(0)),signal
+            });
+            if(!response.ok)throw Object.assign(Error("作品预览保存失败"),{stage:"save",reason:"HTTP"+response.status});
+            const saved=await response.json();
+            if(!signal.aborted&&cover.isConnected)showImage(saved.url+"&ready=1");
+          }catch(error){
+            if(!signal.aborted){
+              caption.textContent="预览暂未生成";
+              cover.title="预览未生成；仍可打开完整作品";
+              fetch(API+"/app/collections/thumbnail/"+item.id+"/failure?key="+item.sha256,{
+                method:"POST",headers:{...auth(),"Content-Type":"application/json"},
+                body:JSON.stringify({stage:error.stage||"unknown",reason:error.reason||"Error"})
+              }).catch(()=>{});
+            }
+          }finally{
+            if(signal.aborted)collectionThumbnailTried.delete(key);
+          }
+        }).catch(()=>{});
+      };
+      if(typeof IntersectionObserver==="undefined"){generate();return;}
+      collectionThumbnailObserver??=new IntersectionObserver(entries=>{
+        for(const entry of entries)if(entry.isIntersecting){
+          collectionThumbnailObserver.unobserve(entry.target);
+          collectionThumbnailTargets.get(entry.target)?.();
+        }
+      },{rootMargin:"150px"});
+      collectionThumbnailTargets.set(cover,generate);
+      collectionThumbnailObserver.observe(cover);
+    };
+  }
+  if(work)populate(work);
+  else collectionRequest("detail",{id:item.id}).then(detail=>{item=detail;populate(detail.work);}).catch(()=>ready());
   return cover;
 }
 
 function collectionTabs(page){
   const tabs=collectionNode("nav","","collection-tabs");
   for(const [kind,label] of [["image","相册"],["work","作品"]]){
-    const button=collectionButton(label,()=>collectionGo(null,null,kind),"plain-button");
+    const button=collectionButton(label,()=>{if(currentHomeEntry()?.kind!==kind)collectionGo(null,null,kind,{replace:true});},"plain-button");
+    button.dataset.kind=kind;
     button.classList.toggle("active",page.kind===kind);
     button.setAttribute("aria-pressed",String(page.kind===kind));
     tabs.append(button);
   }
+  const indicator=collectionNode("span","","collection-tab-indicator");
+  indicator.setAttribute("aria-hidden","true");
+  tabs.append(indicator);
   return tabs;
 }
 
@@ -9223,8 +9525,8 @@ function collectionMenu(page){
   menu.append(collectionNode("summary","···"));
   const controls=collectionNode("div","","collection-menu-options");
   controls.append(collectionButton(page.kind==="work"?"新建分类":"新建相册",async()=>{
-    const name=window.prompt(page.kind==="work"?"分类名称":"相册名称")?.trim();
-    if(name){await collectionRequest("create_album",{name});await renderCollection(page);}
+    const name=window.prompt(collectionPage.kind==="work"?"分类名称":"相册名称")?.trim();
+    if(name){await collectionRequest("create_album",{name});await renderCollection(collectionPage);}
   }),collectionButton("导入 ZIP",()=>{menu.open=false;document.querySelector("#collectionImport").click();}),collectionButton("导出 ZIP",async()=>{
     menu.open=false;
     const response=await fetch(API+"/app/collections/export",{headers:auth()});
@@ -9499,7 +9801,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     }
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = [];
-    for (const file of filesToSend) attachments.push(await upload(file));
+    for (const file of filesToSend) attachments.push(await upload(file, "chat"));
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";

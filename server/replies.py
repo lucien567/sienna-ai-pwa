@@ -48,6 +48,7 @@ _PROVIDER_AGENTS = {
     "claude_code_cli": "claude",
     "anthropic_compatible": "claude",
     "openai_compatible": "claude",
+    "siwc": "claude",
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
@@ -551,8 +552,6 @@ class ReplyCoordinator:
     async def delete_conversation(self, conversation_id: str) -> None:
         if self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(404, "conversation not found")
-        if conversation_id == "main":
-            raise ReplyError(409, "main cannot be deleted")
         if self.is_busy(conversation_id):
             raise ReplyError(409, "conversation is busy")
         orphan_urls = self.storage.delete_conversation(conversation_id)
@@ -731,9 +730,10 @@ class ReplyCoordinator:
                 "input_chars": projection_diagnostics.get("input_chars"),
                 "estimated_input_tokens": projection_diagnostics.get("estimated_input_tokens"),
                 **{field: projection_diagnostics[field] for field in (
+                    "summary_compactions", "summary_loaded_range", "history_notice",
                     "summary_estimated_tokens", "summary_covered_messages", "summary_covered_through_id",
                     "uncovered_messages", "context_fingerprints", "request_system_chars",
-                    "request_tool_names", "request_attempt", "codex_reply_capture",
+                    "request_tool_names", "request_attempt", "codex_reply_capture", "siwc_transport",
                 ) if field in projection_diagnostics},
                 **{field: chat_usage[field] for field in USAGE_FIELDS},
                 "cache_hit_percent": cache_percent,
@@ -1020,7 +1020,7 @@ class ReplyCoordinator:
                     and (provider_id != "claude_code_cli" or reset_claude)
                 )
                 if use_projection and projected_input is not None:
-                    context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible"}))
+                    context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible", "siwc"}))
                 elif projected_input is not None and projected_input.native_memory_items:
                     context_prepared(list(projected_input.native_memory_items))
                 with model_scope():

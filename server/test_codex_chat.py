@@ -384,6 +384,19 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("旧摘要", prompts[0])
         self.assertIn("新对话", prompts[0])
 
+    async def test_compaction_prompt_includes_remaining_cumulative_budget(self):
+        prompts = []
+        async def generate(prompt):
+            prompts.append(prompt)
+            return "保留必要接续"
+        request = SummaryRequest({"text": "旧片段"}, [], 6, False,
+                                 target_tokens=2858, length_budget=12000,
+                                 compacting=True, capacity_budget=3176)
+        await summarize_context(request, generate=generate)
+        self.assertIn("leave 3176 estimated tokens", prompts[0])
+        self.assertIn("approximately 2858 estimated tokens", prompts[0])
+        self.assertIn("do not erase important context", prompts[0])
+
     async def test_summary_includes_shared_manual_revision_once(self):
         prompts = []
 

@@ -15,8 +15,8 @@ from server.web_tools import WebToolError, fetch_page, search_web
 from server.chat_sources import merge_sources, sources_from_public_result
 from server.image_routes import current_image_route
 
-CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
-TOOL_CHANNELS = CHAT_CHANNELS[:3]
+CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli", "siwc")
+TOOL_CHANNELS = (*CHAT_CHANNELS[:3], "siwc")
 READ_SKILL = "home_read_skill"
 EXECUTE = "home_execute_capability"
 

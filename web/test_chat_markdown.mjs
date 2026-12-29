@@ -126,6 +126,14 @@ test("interactive works get an opaque sandbox and network-denying CSP", async ()
     assert.match(storedHtml, /connect-src 'none'/);
     assert.equal(attributes.sandbox,"allow-scripts");
     URL.revokeObjectURL(stored.src);
+    const snapshot=createVisualWorkFrame({kind:"html-work",source:'<button>Original</button>'},{thumbnailToken:"test-token"});
+    const snapshotHtml=await (await fetch(snapshot.src)).text();
+    assert.match(snapshotHtml, /homeVisualThumbnail/);
+    assert.match(snapshotHtml, /test-token/);
+    assert.match(snapshotHtml, /connect-src 'none'/);
+    assert.equal(attributes.sandbox,"allow-scripts");
+    assert.ok(snapshotHtml.indexOf("installThumbnailCapture") < snapshotHtml.indexOf("<button>Original"));
+    URL.revokeObjectURL(snapshot.src);
   } finally {
     globalThis.document = saved;
   }

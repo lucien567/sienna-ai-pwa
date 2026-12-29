@@ -41,6 +41,8 @@ proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-readi
 
 网页和 MCP 只监听手机本机。网页后端检查连接来源、Host 和跨站请求，再验证会话或内部令牌。这个模式用于信任同一手机上应用的个人部署。请直接用 127.0.0.1 访问，不要加反向代理、端口转发或公网入口。这是当前正式运行环境；不要将旧电脑部署或公网转发说明用于该手机本机模式。
 
+ChatGPT 订阅直连渠道另见 [SIWC 授权与安装](siwc-channel.md)。它使用独立 OAuth 授权，不复用 Codex 凭证，也不会自动切换现有模型任务。
+
 ## 持久化与共读
 
 默认在 Debian 的 `~/.local/share/sienna-home/` 保存：

@@ -1,3 +1,4 @@
+import { visualThumbnailScript } from "./visual-work-thumbnail.js?v=1";
 import { MarkdownIt, highlighter, taskLists } from "./vendor/chat-markdown/engine.mjs?v=1";
 import { copyCode, safeMarkdownHref } from "./markdown.js?v=5";
 
@@ -207,7 +208,7 @@ export function suppressStreamingWorks(text) {
   return String(text).replace(/\[\[collection:[0-9]+\]\]/g,"收藏图片…").replace(/\[\[image:[a-f0-9]{32}\]\]/gi, "图片生成中…").replace(/^ {0,3}(?:`{3,}|~{3,})(?:svg|html-work)[ \t]*\n[\s\S]*$/im, "作品创作中…");
 }
 
-export function createVisualWorkFrame(segment) {
+export function createVisualWorkFrame(segment, options = {}) {
   const source = segment.source;
   if (source.length > 200000) throw new Error("作品源码过大");
   const iframe = document.createElement("iframe");
@@ -244,7 +245,7 @@ export function createVisualWorkFrame(segment) {
     });
   <\/script>`;
   const resolvedSource = Object.entries(segment.resources || {}).reduce((code,[url,data]) => code.split(url).join(data),source);
-  const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + resolvedSource;
+  const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + (options.thumbnailToken ? '<script>' + visualThumbnailScript(options.thumbnailToken) + '<\/script>' : '') + resolvedSource;
   const url = URL.createObjectURL(new Blob([content], {type:"text/html"}));
   iframe.addEventListener("load", () => URL.revokeObjectURL(url), {once:true});
   iframe.src = url;

@@ -28,3 +28,10 @@ dependencies, are in web/vendor/chat-markdown/LICENSES.txt.
 Chat layout takes design references from NextChat and GitHub Markdown CSS:
 https://github.com/ChatGPTNextWeb/NextChat
 https://github.com/sindresorhus/github-markdown-css
+
+Sign in with ChatGPT DevKit authorization runtime
+Source: https://github.com/openai/sign-in-with-chatgpt-devkit
+Commit: 0a36fefeb913055c8c7a1a29b63d82b96b2e841a
+Copyright 2026 OpenAI
+License: Sign-in with ChatGPT DevKit Noncommercial License v1.0
+Files and license: server/siwc/vendor/

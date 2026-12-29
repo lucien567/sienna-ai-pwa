@@ -18,6 +18,17 @@ class InnerActionTests(unittest.TestCase):
         self.storage.initialize()
     def tearDown(self):
         self.tmp.cleanup()
+    def test_deleted_main_conversation_requires_reselection(self):
+        service = ActionService(self.storage, AsyncMock())
+        self.storage.bind_conversation("chat-selected", "codex", "codex")
+        service.save_settings({"conversation_id": "chat-selected"})
+        self.assertEqual(service.settings()["conversation_id"], "chat-selected")
+        self.storage.delete_conversation("chat-selected")
+        with self.assertRaisesRegex(ValueError, "主会话已删除或不可用，请重新选择"):
+            service.save_settings({"conversation_id": "chat-selected"})
+        self.assertEqual(service.settings()["conversation_id"], "chat-selected")
+        self.assertEqual(service.save_settings({"conversation_id": ""})["conversation_id"], "")
+
     def test_inside_and_actual_receipt(self):
         letters=parse_inside('<inside>{"mark":"reflection","body":"我想再读一会儿。"}</inside>',{"reflection"})
         msg={"id":1,"conversation_id":"main","created_at":stamp(datetime.now(timezone.utc))}

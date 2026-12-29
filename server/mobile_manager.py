@@ -1601,6 +1601,9 @@ class MobileManager:
         self._run([self.python, "-m", "pip", "install", "--only-binary=:all:", "-r",
                    str(self.root / "requirements.txt"), "-r", str(self.root / "requirements-reading-mcp.txt")],
                   timeout=900)
+        installer = self.root / "scripts" / "install-siwc.sh"
+        if installer.is_file():
+            self._run(["sh", str(installer)], timeout=600)
 
     def _frontend_build(self):
         entry = self.root / "web" / "index.html"

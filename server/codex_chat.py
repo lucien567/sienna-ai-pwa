@@ -434,6 +434,11 @@ def _summary_prompt(request: SummaryRequest, options: dict, additional_prompt: s
     if previous_text and previous_text != revision_text:
         reference += "Existing rolling summary:\n" + previous_text + "\n\n"
     if request.compacting:
+        if request.capacity_budget is not None:
+            rules += (f"\nThe unchanged newer fragments leave {request.capacity_budget} estimated tokens "
+                      "for this replacement within the cumulative summary capacity. "
+                      "Aim for the requested target while preserving essential continuity and complete sentences; "
+                      "do not erase important context merely to meet a number.")
         return (rules + "\n\nCondense only these older summary fragments into a coherent continuation note. "
                 "Preserve important facts, corrections and chronology.\n\n" + reference)
     return rules + "\n\n" + reference + "Raw conversation evidence:\n" + _serialize_messages(request.messages)

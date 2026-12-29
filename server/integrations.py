@@ -23,11 +23,12 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
+from server.siwc_client import SIWCClient, SIWCError
 from server.processes import probe_local_cli
 from server.visual_works import VISUAL_WORK_SIZE_GUIDE, VisualRead, project_works
 from server.capabilities import CapabilityError, call_chat_tool, chat_tools, protocol_directory, tool_error, tool_instructions
 from server.image_routes import resolve_image_route, use_image_route
-from server.image_input import prepare_image
+from server.image_input import prepare_image, prepare_image_bytes
 from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES, hook_decision_rules
 from server.memory_organizer import ORGANIZER_SYSTEM_PROMPT
@@ -231,8 +232,9 @@ def build_companion_instructions(personalization: str = "") -> str:
     return "\n\n".join(blocks)
 
 
-_PROVIDERS = ("claude_code_cli", "anthropic_compatible", "openai_compatible")
-_API_PROVIDERS = _PROVIDERS[1:]
+_PROVIDERS = ("claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc")
+_COMPATIBLE_PROVIDERS = _PROVIDERS[1:3]
+_API_PROVIDERS = (*_COMPATIBLE_PROVIDERS, "siwc")
 _MODEL_KINDS = {"llm": "对话", "embedding": "向量", "reranker": "重排"}
 _TEXT_PURPOSES = ("chat", "summary", "organizer")
 
@@ -344,7 +346,7 @@ def _prompt(text: str, attachments: object) -> str:
     return f"{text}\n\nUser-provided file metadata (file bytes were not sent):\n" + "\n".join(lines)
 
 
-def _image_source(item: dict[str, object]) -> dict[str, str]:
+def _image_source(item: dict[str, object], *, siwc: bool = False) -> dict[str, str]:
     media_type = str(item.get("mime") or "")
     if media_type not in _IMAGE_MIME_TYPES:
         raise ProviderError(f"unsupported image type: {media_type or 'unknown'}")
@@ -352,7 +354,7 @@ def _image_source(item: dict[str, object]) -> dict[str, str]:
     if not path.is_file():
         raise ProviderError("image attachment is unavailable")
     try:
-        data, media_type = prepare_image(path, media_type)
+        data, media_type = prepare_image(path, media_type, siwc=siwc)
     except (OSError, ValueError) as error:
         raise ProviderError("image attachment cannot be decoded") from error
     return {
@@ -362,6 +364,14 @@ def _image_source(item: dict[str, object]) -> dict[str, str]:
     }
 
 
+def _siwc_image_source(source: dict) -> dict:
+    try:
+        data, mime = prepare_image_bytes(base64.b64decode(source["data"]), source["media_type"], siwc=True)
+    except (OSError, ValueError) as error:
+        raise ProviderError("image attachment cannot be decoded") from error
+    return {"type": "base64", "media_type": mime, "data": base64.b64encode(data).decode("ascii")}
+
+
 def _content(text: str, attachments: object, provider: str) -> str | list[dict[str, object]]:
     images = _images(attachments)
     text = _prompt(text, attachments)
@@ -369,8 +379,8 @@ def _content(text: str, attachments: object, provider: str) -> str | list[dict[s
         return text
     blocks: list[dict[str, object]] = []
     for item in images:
-        source = _image_source(item)
-        if provider == "openai_compatible":
+        source = _image_source(item, siwc=provider == "siwc")
+        if provider in {"openai_compatible", "siwc"}:
             blocks.append({
                 "type": "image_url",
                 "image_url": {
@@ -466,6 +476,7 @@ class LocalExecutor:
         self.send_push = send_push or self._send_push
         self.chat = {}
         self.saved = self._read_settings()
+        self.siwc = SIWCClient(settings_path.parent / "siwc")
         if required_provider:
             self._config(required_provider, require=True)
 
@@ -491,6 +502,7 @@ class LocalExecutor:
             if isinstance(profiles, list):
                 valid = [item for item in profiles if isinstance(item, dict) and item.get("id")]
                 normalized[provider] = {
+                    **({"reasoning_efforts": saved.get("reasoning_efforts", {})} if provider == "siwc" else {}),
                     "profiles": valid,
                     "active_profile_id": str(saved.get("active_profile_id") or ""),
                 }
@@ -503,12 +515,28 @@ class LocalExecutor:
 
     def _profile(self, provider: str, profile_id: str = "") -> dict[str, str]:
         saved = self.saved.get(provider, {})
-        profiles = saved.get("profiles", []) if isinstance(saved, dict) else []
+        profiles = self.siwc_profiles() if provider == "siwc" else (saved.get("profiles", []) if isinstance(saved, dict) else [])
         selected = profile_id or str(saved.get("active_profile_id") or "")
         return next(
             (item for item in profiles if isinstance(item, dict) and item.get("id") == selected),
             {},
         )
+
+    def siwc_profiles(self):
+        efforts = self.saved.get("siwc", {}).get("reasoning_efforts", {})
+        return [{**model, "base_url": "https://api.openai.com/v1", "connection_id": "siwc",
+                 "connection_name": "ChatGPT 订阅", "model_kind": "llm",
+                 "model_purposes": list(_TEXT_PURPOSES), "stream_enabled": True,
+                 "vision_enabled": "image" in model.get("input_modalities", []),
+                 "reasoning_effort": efforts.get(model["model"], "")}
+                for model in self.siwc.catalog()]
+
+    def save_siwc_reasoning(self, model, effort):
+        profile = self._profile("siwc", model)
+        if not profile or (effort and effort not in profile.get("supported_reasoning_efforts", [])):
+            raise ProviderError("该模型未声明支持此推理级别")
+        self.saved.setdefault("siwc", {}).setdefault("reasoning_efforts", {})[model] = effort
+        self._save_settings()
 
     def _save_settings(self) -> None:
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -622,6 +650,12 @@ class LocalExecutor:
                 raise ProviderError("saved configuration not found")
             return None
         config = {**self.configs.get(provider, {}), **profile}
+        if provider == "siwc":
+            if profile and self.siwc.status()["sharing"]:
+                return config
+            if require:
+                raise ProviderError("请先授权 ChatGPT 订阅并选择目录中的模型")
+            return None
         if provider == "claude_code_cli":
             return config
         missing = [key for key in ("base_url", "api_key", "model") if not config.get(key)]
@@ -644,6 +678,10 @@ class LocalExecutor:
         self, provider: str, config: dict, model: str, expected: str, legacy_route: dict | None = None,
     ) -> None:
         if provider not in _API_PROVIDERS:
+            return
+        if provider == "siwc":
+            if expected != "llm" or not any(item["model"] == model for item in self.siwc.catalog()):
+                raise ProviderError("该模型不在当前 SIWC 目录中，请刷新模型列表")
             return
         selected = config
         if model != config.get("model"):
@@ -671,7 +709,7 @@ class LocalExecutor:
 
     def _recall_route_config(self, route) -> tuple[str, dict]:
         provider = route["provider"]
-        if provider not in _API_PROVIDERS:
+        if provider not in _COMPATIBLE_PROVIDERS:
             raise ProviderError("unsupported recall provider")
         saved = self.saved.get(provider, {})
         profile_id = route.get("profile_id") or saved.get("recall_profile_id", "")
@@ -896,6 +934,8 @@ class LocalExecutor:
             return {**result, "route": route.public()}
         except (ProviderError, BackgroundCallBlocked):
             raise
+        except SIWCError as error:
+            raise ProviderError(str(error)) from error
         except Exception as error:
             raise ProviderError("provider unavailable") from error
 
@@ -905,8 +945,9 @@ class LocalExecutor:
         for provider in _PROVIDERS:
             config = {**self.configs.get(provider, {}), **self._profile(provider)}
             saved = self.saved.get(provider, {})
-            profiles = saved.get("profiles", []) if isinstance(saved, dict) else []
+            profiles = self.siwc_profiles() if provider == "siwc" else (saved.get("profiles", []) if isinstance(saved, dict) else [])
             result.append({
+                **({"authorization": self.siwc.status(), "billing_source": "subscription"} if provider == "siwc" else {}),
                 "provider_id": provider,
                 "base_url": config.get("base_url", ""),
                 "protocol": _protocol(provider, config),
@@ -933,6 +974,7 @@ class LocalExecutor:
                         "protocol": _protocol(provider, item),
                         "provider_group": _provider_group(item),
                         "api_key_configured": bool(item.get("api_key")),
+                        **({key: item.get(key) for key in ("supported_reasoning_efforts", "default_reasoning_effort", "reasoning_effort", "visibility", "supported_in_api")} if provider == "siwc" else {}),
                         "vision_enabled": item.get("vision_enabled") is True,
                         "stream_enabled": item.get("stream_enabled") is True,
                         **({"prefix_cache_enabled": item.get("prefix_cache_enabled", True)} if _protocol(provider, item) == "anthropic_compatible" or "prefix_cache_enabled" in item else {}),
@@ -947,7 +989,7 @@ class LocalExecutor:
         provider: str,
         settings: dict[str, object],
     ) -> list[dict[str, object]]:
-        if provider not in _API_PROVIDERS:
+        if provider not in _COMPATIBLE_PROVIDERS:
             raise ProviderError("unsupported provider_id")
         allowed = {
             "profile_id", "source_profile_id", "base_url", "api_key", "connection_name",
@@ -1019,7 +1061,7 @@ class LocalExecutor:
         connection_id = str(selected.get("connection_id") or selected.get("id") or profile_id)
         updated["connection_id"] = connection_id
         protocol = settings.get("protocol", _protocol(provider, previous))
-        if protocol not in _API_PROVIDERS:
+        if protocol not in _COMPATIBLE_PROVIDERS:
             raise ProviderError("unsupported protocol")
         updated["protocol"] = protocol
         connection_fields = ("base_url", "api_key", "connection_name", "protocol")
@@ -1050,10 +1092,10 @@ class LocalExecutor:
         return await self.settings()
 
     def deletion_targets(self, provider, scope, identifier):
-        if provider not in _API_PROVIDERS or scope not in {"model", "connection", "group"}:
+        if provider not in _COMPATIBLE_PROVIDERS or scope not in {"model", "connection", "group"}:
             raise ProviderError("unsupported deletion scope")
         targets = []
-        for owner in _API_PROVIDERS:
+        for owner in _COMPATIBLE_PROVIDERS:
             for profile in self.saved.get(owner, {}).get("profiles", []):
                 matches = (_provider_group(profile) == identifier if scope == "group" else
                            owner == provider and (profile["id"] if scope == "model" else profile.get("connection_id") or profile["id"]) == identifier)
@@ -1068,7 +1110,7 @@ class LocalExecutor:
         if sorted(profile["id"] for _, profile in targets) != sorted(confirmed_ids):
             raise ProviderError("删除范围已变化，请重新确认")
         previous = self.saved.copy()
-        for owner in _API_PROVIDERS:
+        for owner in _COMPATIBLE_PROVIDERS:
             saved = self.saved.get(owner, {})
             removed = {profile["id"] for key, profile in targets if key == owner}
             if removed:
@@ -1086,7 +1128,7 @@ class LocalExecutor:
         self.validate_model_kind(provider, profile_id, "llm")
         if "chat" not in _model_purposes(self._profile(provider, profile_id), provider, {}):
             raise ProviderError("请选择启用对话用途的模型")
-        saved = self.saved[provider]
+        saved = self.saved.setdefault(provider, {"profiles": []})
         if "recall_profile_id" not in saved:
             routes = self.storage.get_memory_recall_settings()
             if any(isinstance(route, dict) and route.get("provider") == provider and not route.get("profile_id")
@@ -1107,7 +1149,7 @@ class LocalExecutor:
         ca_file: str | None = None,
         models_url: str | None = None,
     ) -> list[str]:
-        if provider not in _API_PROVIDERS:
+        if provider not in _COMPATIBLE_PROVIDERS:
             raise ProviderError("unsupported provider_id")
         if profile_id is None:
             previous = {**self.configs.get(provider, {}), **self._profile(provider)}
@@ -1430,14 +1472,16 @@ class LocalExecutor:
         observe_request=None, observe_phase=None,
         has_cache_breakpoints: bool = False,
         vision_remaining: int = 0, hook_context=None, continuity=None, native_web_search: bool = False,
+        request_turn=None, transport_provider=None,
     ) -> dict[str, object] | None:
         """Offer the stable Home tool catalog through the existing function-call loop."""
+        transport_provider = transport_provider or ("anthropic" if anthropic else "openai")
         continuity = continuity or self.space_continuity
         local_catalog = chat_tools(continuity) if continuity is not None and allow_local_memory else []
         local_tools = {entry["name"] for entry in local_catalog}
         catalog = local_catalog
         if not catalog and not native_web_search:
-            _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
+            _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", transport_provider)
             return None
         tools = []
         for entry in catalog:
@@ -1455,7 +1499,7 @@ class LocalExecutor:
         if native_web_search:
             tools.append({"type": _DEEPSEEK_WEB_SEARCH})
         if not tools:
-            _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
+            _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", transport_provider)
             return None
         request_body = {**body, "tools": tools, "messages": list(body["messages"])}
         note = "\n" + tool_instructions()
@@ -1482,6 +1526,8 @@ class LocalExecutor:
                 request_body["tool_choice"] = {"type": "none"} if anthropic else "none"
             try:
                 def request():
+                    if request_turn:
+                        return request_turn(request_body, on_delta)
                     return (
                         asyncio.to_thread(
                             self._stream_api_tool_turn,
@@ -1499,7 +1545,7 @@ class LocalExecutor:
                 if step == 0 and error.code in {400, 422} and not has_cache_breakpoints:
                     _LOG.warning(
                         "home_mcp_tools provider=%s outcome=provider_rejected status=%s",
-                        "anthropic" if anthropic else "openai", error.code,
+                        transport_provider, error.code,
                     )
                     return None
                 raise
@@ -1516,7 +1562,7 @@ class LocalExecutor:
             )
             _LOG.warning(
                 "home_mcp_turn provider=%s outcome=%s tool_names=%s",
-                "anthropic" if anthropic else "openai",
+                transport_provider,
                 "tool_calls" if calls else "text_only",
                 ",".join(
                     str(call.get("name") if anthropic else
@@ -1612,6 +1658,7 @@ class LocalExecutor:
                 request_body["messages"].append({
                     "role": "assistant", "content": message.get("content"),
                     "tool_calls": calls,
+                    **({"_responses_output": message["_responses_output"]} if "_responses_output" in message else {}),
                     **({key: message[key] for key in ("server_tool_calls", "reasoning_content") if key in message}
                        if native_web_search else {}),
                 })
@@ -1625,11 +1672,14 @@ class LocalExecutor:
                             try:
                                 if answer.prepared_source:
                                     source = answer.prepared_source
+                                    if transport_provider == "siwc":
+                                        source = _siwc_image_source(source)
                                     visual_results.extend([{"type": "image_url", "image_url": {
                                         "url": f"data:{source['media_type']};base64,{source['data']}"}},
                                         {"type": "text", "text": answer.text}])
                                 else:
-                                    visual_results.extend(_content(answer.text, [answer.attachment], "openai_compatible"))
+                                    visual_results.extend(_content(answer.text, [answer.attachment],
+                                        "siwc" if transport_provider == "siwc" else "openai_compatible"))
                                 vision_remaining -= 1
                                 answer = json.dumps({"status": "succeeded", "message": "图片见随后视觉输入"}, ensure_ascii=False)
                             except ProviderError as error:
@@ -1733,9 +1783,47 @@ class LocalExecutor:
             if anthropic else
             {"model": config["model"], "messages": [{"role": "system", "content": system}, *messages]}
         )
-        headers = {"Authorization": f"Bearer {config['api_key']}", "User-Agent": _PROVIDER_USER_AGENT}
+        headers = {} if provider == "siwc" else {"Authorization": f"Bearer {config['api_key']}", "User-Agent": _PROVIDER_USER_AGENT}
         if anthropic:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
+        if provider == "siwc":
+            # Chat reasoning may exceed the generic two-minute API budget.
+            # Match the SIWC SDK's ten-minute default; background budgets stay intact.
+            scope = current_call.get()
+            transport_timeout_ms = (600 if scope is None or scope.source == "chat" else _text_transport_timeout()) * 1000
+            # ChatGPT cache affinity uses the Responses session_id header. Keep it
+            # stable across chat turns/tool requests without exposing local IDs.
+            session_context = [str(self.siwc.directory.resolve()), scope.source if scope else "direct",
+                               (scope.conversation_id if scope else None) or job.get("conversation_id")
+                               or job.get("thread_id") or (scope.task_id if scope else uuid.uuid4().hex)]
+            session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(session_context, ensure_ascii=False)))
+            if config.get("reasoning_effort"):
+                body["reasoning_effort"] = config["reasoning_effort"]
+            transport_diagnostics = []
+            async def siwc_turn(request_body, delta=None):
+                def phase(event):
+                    name = event["phase"]
+                    if name in {"app_server_started", "request_submitted", "raw_first_text"}:
+                        _job_callback(job, "_provider_diagnostic_observer", name)
+                    if name == "transport_finished":
+                        times = event["bridge_phases_ms"]
+                        def duration(start, end):
+                            return times[end] - times[start] if start in times and end in times else None
+                        transport_diagnostics.append({
+                            "request": len(transport_diagnostics) + 1,
+                            "total_ms": event["elapsed_ms"], "process_start_ms": event["process_start_ms"],
+                            "bridge_phases_ms": times,
+                            "sdk_error": event.get("sdk_error"),
+                            "lock_wait_ms": duration("lock_started", "lock_acquired"),
+                            "credentials_ms": duration("lock_acquired", "credentials_ready"),
+                            "response_headers_ms": duration("request_submitted", "response_headers"),
+                            "first_event_ms": duration("request_submitted", "first_event"),
+                            "first_raw_text_ms": duration("request_submitted", "raw_first_text"),
+                            "response_complete_ms": duration("request_submitted", "response_completed"),
+                        })
+                        _job_callback(job, "_projection_observer", {"siwc_transport": list(transport_diagnostics)})
+                return await self.siwc.run_async("infer", {**request_body, "_timeout_ms": transport_timeout_ms,
+                                                           "_session_id": session_id}, delta, on_phase=phase)
         usage_calls = []
         completed_request = None
 
@@ -1807,6 +1895,8 @@ class LocalExecutor:
                     completed_request = request_body
                     return response
                 finally:
+                    if provider == "siwc" and not attempt.returned:
+                        usage = normalize_usage(attempt.raw)
                     if attempt.submission != "not_submitted":
                         usage_calls.append(usage)
                         _job_callback(job, "_usage_observer", usage)
@@ -1824,6 +1914,8 @@ class LocalExecutor:
 
             def on_delta(delta: str) -> None:
                 loop.call_soon_threadsafe(callback, delta)
+            if provider == "siwc":
+                on_delta = callback
         try:
             hook_context = job.get("_hook_context")
             scope = current_call.get()
@@ -1843,6 +1935,8 @@ class LocalExecutor:
                     hook_context=job.get("_hook_context"), continuity=job.get("_hook_continuity"),
                     native_web_search=native_web_search,
                     vision_remaining=max(0, 16 - len(_images(job.get("attachments")))) if config.get("vision_enabled") else 0,
+                    request_turn=siwc_turn if provider == "siwc" else None,
+                    transport_provider="siwc" if provider == "siwc" else None,
                 )
         except HTTPError as error:
             raise _http_error(error, provider) from error
@@ -1852,6 +1946,8 @@ class LocalExecutor:
             result = native_result
             if result.get("_sources"):
                 result["_sources"] = merge_sources(result["_sources"])
+        elif provider == "siwc":
+            result = await observe_request(body, lambda: siwc_turn(body, on_delta))
         elif streaming:
             try:
                 stream_body = {**body, "stream": True}
@@ -1870,7 +1966,7 @@ class LocalExecutor:
                 "text": reply, "thread_id": thread_id,
                 "usage": accumulate_usage(usage_calls),
             }
-        if native_result is None:
+        if native_result is None and provider != "siwc":
             try:
                 request_options = {"timeout": 75, "drain_on_cancel": True} if dream_only else {
                     "timeout": _text_transport_timeout(),

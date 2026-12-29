@@ -1,3 +1,4 @@
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=1";
 import { createSummaryUi } from "./summary-ui.js?v=7";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown } from "./markdown.js?v=5";
@@ -24,6 +25,7 @@ const ROUTES = [
   ["claude_code_cli", "Claude Code CLI", "claude"],
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
+  ["siwc", "ChatGPT 订阅 · SIWC", "claude"],
 ];
 let login;
 const startup = document.querySelector("#startup");

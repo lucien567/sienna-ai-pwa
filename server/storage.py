@@ -2168,6 +2168,7 @@ class ChatStorage:
                                           "reason": trace.get("reason", ""),
                                           **({key: trace[key] for key in ("previous_release", "effort_changed")
                                               if key in trace})}
+                    item["billing_source"] = "subscription" if item["provider_id"] == "siwc" else "provider"
                     item["reasoning_tokens"] = reasoning_token_count(raw, codex=item["provider_id"] == "codex")
                     tokens, cached = item["input_tokens"], item["cached_input_tokens"]
                     item["cache_hit_percent"] = (

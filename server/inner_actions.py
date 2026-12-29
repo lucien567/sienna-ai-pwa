@@ -176,7 +176,7 @@ def validate_config(value,registry):
     c["conversation_id"]=text_field(c["conversation_id"],200)
     for field in MODEL_FIELDS:
         c[field] = text_field(c[field], 200)
-    if c["model_provider"] not in {"follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+    if c["model_provider"] not in {"follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc"}:
         raise ValueError("模型来源无效")
     if c["model_provider"] == "follow":
         c.update(profile_id="", model="")
@@ -244,7 +244,7 @@ class ActionService:
             c=validate_config({**previous,**value},config_from_db(db))
             if validate_model is not None and any(c[field] != previous[field] for field in MODEL_FIELDS):
                 validate_model(c, previous)
-            if c["conversation_id"] and not db.execute("SELECT 1 FROM conversations WHERE id=?",(c["conversation_id"],)).fetchone(): raise ValueError("会话不存在")
+            if c["conversation_id"] and not db.execute("SELECT 1 FROM conversations WHERE id=?",(c["conversation_id"],)).fetchone(): raise ValueError("已指定的主会话已删除或不可用，请重新选择。")
             db.execute("INSERT INTO app_preferences VALUES('inner_actions',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(c,ensure_ascii=False),))
             current_hooks = {hook["id"]: hook for hook in c["hooks"]}
             changed_hooks = [hook["id"] for hook in previous["hooks"]

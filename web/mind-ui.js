@@ -442,7 +442,7 @@ export function createMindUI({
   });
   return footer;
  }
- function select(values,current,change){const n=el("select");for(const v of values){const o=el("option","",v==null||v===""?"无":label(v));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}
+ function select(values,current,change,optionLabel=v=>v===""?"无":label(v)){const n=el("select");for(const v of values){const o=el("option","",optionLabel(v??""));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}
  function edit(obj, key, path, render, numericDrafts, group, labelOverride) {
   const value = obj[key], parent = path.at(-1), name = labelOverride || label(key);
   if (Array.isArray(value)) {
@@ -594,7 +594,7 @@ export function createMindUI({
   ],
  };
 
- function renderSettingsGroups(area, selected, data, render, numericDrafts) {
+ function renderSettingsGroups(area, selected, data, render, numericDrafts, conversations) {
   const groups = settingsGroups[selected];
   const known = new Set(groups.flatMap(([, , keys]) => keys));
   const extra = Object.keys(data).filter(key => !known.has(key));
@@ -614,6 +614,35 @@ export function createMindUI({
    }
    for (const key of fields) {
     if (hookModel && modelKeys.includes(key)) continue;
+    if (hookModel && key === "conversation_id") {
+     const current = data.conversation_id || "";
+     const items = conversations || [];
+     const missing = current && !items.some(item => item.id === current);
+     const hint = el("small", "mind-field-help");
+     const updateHint = () => {
+      const invalid = data.conversation_id && conversations && !items.some(item => item.id === data.conversation_id);
+      hint.textContent = !conversations ? "会话列表读取失败，请重新读取；已保留原选择。"
+       : invalid ? "已指定的主会话已删除或不可用，请重新选择。"
+       : "自动选择沿用现有规则；指定会话后不会自动切换到其他会话。";
+      picker.setAttribute("aria-invalid", String(Boolean(invalid)));
+     };
+     const picker = select(["", ...items.map(item => item.id), ...(missing ? [current] : [])], current,
+      value => { data.conversation_id = value; updateHint(); },
+      id => {
+       if (!id) return "自动选择";
+       const item = items.find(item => item.id === id);
+       return item ? item.title || item.id : conversations ? "原主会话不可用 · 请重新选择" : "原主会话（尚未核验）";
+      });
+     picker.disabled = !conversations;
+     picker.setAttribute("aria-label", "主会话");
+     hint.id = "mindActionConversationHelp";
+     picker.setAttribute("aria-describedby", hint.id);
+     updateHint();
+     const row = field("主会话", picker);
+     row.append(hint);
+     group.append(row);
+     continue;
+    }
     if (Array.isArray(data[key]) || key === "drives" || key === "moods" || key === "actions") {
      edit(data, key, [], render, numericDrafts, group);
     } else group.append(edit(data, key, [], render, numericDrafts, undefined, selected==="inner-actions"&&key==="daily_limit"?"每日自主判断次数":undefined));
@@ -639,12 +668,14 @@ export function createMindUI({
    const result = initial ?? await settings(selected);
    let data = editableSettings(selected, result.settings), notice = "";
    let numericDrafts = new WeakMap();
-   let dreamHistory = null;
+   let dreamHistory = null, conversations = null;
    if (selected === "dreams") {
     try { dreamHistory = await center("dreams/runs"); }
     catch (error) { notice = "梦境运行记录读取失败：" + error.message; }
    }
    if (selected === "inner-actions") {
+    try { conversations = (await request("conversations")).conversations; }
+    catch (error) { notice = "会话列表读取失败：" + error.message; }
     try { await refreshModelPickerSettings(); }
     catch (error) { notice = "模型列表读取失败：" + error.message; }
    }
@@ -654,7 +685,7 @@ export function createMindUI({
     if (selected === "drives") registry = data;
     area.replaceChildren();
     if (selected === "dreams") area.append(el("p", "mind-caption", "每天成功生成一次，最多自动尝试三次。优先窗口结束后当天仍可补梦。"));
-    renderSettingsGroups(area, selected, data, render, numericDrafts);
+    renderSettingsGroups(area, selected, data, render, numericDrafts, conversations);
     const status = el("p", "mind-caption", notice);
     status.setAttribute("role", "status");
     const row = el("div", "mind-settings-actions");
@@ -670,6 +701,10 @@ export function createMindUI({
        }
        return number;
       }));
+      if (selected === "inner-actions" && payload.conversation_id && conversations &&
+          !conversations.some(item => item.id === payload.conversation_id)) {
+       throw Error("已指定的主会话已删除或不可用，请重新选择。");
+      }
       const response = reset && selected === "drives" ? await settings("drives/reset", "POST")
        : await settings(selected, "PUT", payload);
       data = editableSettings(selected, response.settings);

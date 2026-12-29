@@ -139,7 +139,6 @@ function renderConversationList() {
       const action = document.createElement("button");
       action.type = "button";
       action.textContent = label;
-      action.disabled = method === "DELETE" && (item.id === "main");
       action.addEventListener("click", () => manageConversation(item, method));
       menu.append(action);
     }

@@ -669,6 +669,32 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
 
+    async def test_chat_upload_purpose_resizes_raw_and_chunked_images_only(self):
+        import io
+        from PIL import Image
+        self.attachments.max_bytes = 1024 * 1024
+        original = io.BytesIO()
+        Image.new("RGB", (1600, 800), "red").save(original, format="PNG")
+        data = original.getvalue()
+        headers = await self.login_headers()
+        for chunked in (False, True):
+            if chunked:
+                response = await self.request("POST", "/relay/app/upload/image-chunk", {
+                    "id": "f" * 32, "offset": 0, "total": len(data), "name": "chat.png",
+                    "type": "image/png", "data": base64.b64encode(data).decode(), "purpose": "chat"}, headers=headers)
+            else:
+                response = await asgi_request(app, "POST", "/relay/app/upload?name=chat.png&purpose=chat",
+                    {**headers, "Content-Type": "image/png"}, data)
+            self.assertIn(response.status_code, (200, 201))
+            downloaded = await self.request("GET", response.json()["url"], headers=headers)
+            with Image.open(io.BytesIO(downloaded.body)) as result:
+                self.assertEqual(result.size, (1024, 512))
+            self.assertEqual(response.json()["mime"], "image/jpeg")
+        original_upload = await asgi_request(app, "POST", "/relay/app/upload?name=edit.png",
+            {**headers, "Content-Type": "image/png"}, data)
+        downloaded = await self.request("GET", original_upload.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, data)
+
     async def test_chunked_image_upload_is_authenticated_and_preserves_data(self):
         payload = {"id": "a" * 32, "offset": 0, "total": 4, "name": "test.jpg", "type": "image/jpeg", "data": "MTI="}
         body = json.dumps(payload).encode()
@@ -1488,6 +1514,40 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         ]):
             result = await get_conversation_summary("main")
         self.assertIn("保存失败", result["automatic_summary_error"])
+
+    async def test_collection_preview_misses_are_not_cached_and_failures_only_log_metadata(self):
+        from fastapi import HTTPException
+        from server.main import get_collection_work_thumbnail, report_collection_thumbnail_failure
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("server.collections.work_thumbnail_path", return_value=Path(directory)/"missing.png"):
+                missing = get_collection_work_thumbnail(7, "key")
+                self.assertEqual(missing.status_code, 404)
+                self.assertEqual(missing.headers["Cache-Control"], "no-store")
+                with self.assertLogs("uvicorn.error.collection", level="WARNING") as logs:
+                    result = report_collection_thumbnail_failure(7, "key", {"stage":"encode", "reason":"SecurityError"})
+                self.assertTrue(result["recorded"])
+                self.assertIn("id=7 stage=encode reason=SecurityError", logs.output[0])
+                with self.assertRaises(HTTPException):
+                    report_collection_thumbnail_failure(7, "key", {"stage":"encode", "reason":"private work content"})
+
+    async def test_summary_distinguishes_old_error_from_current_recovery(self):
+        from server.main import get_conversation_summary
+        diagnostic = {"conversation_id": "main", "summary_status": "validation_failed",
+                      "summary_detail": "本次整理未达到累计容量", "recorded_at": "2026-12-27T17:10:56Z",
+                      "summary_covered_through_id": 2857}
+        summary = {"updated_at": "2026-12-27T17:12:55Z", "estimated_summary_tokens": 24893,
+                   "capacity_tokens": 25000, "covered_through_message_id": 2857}
+        with patch("server.main.recent_reply_diagnostics", return_value=[diagnostic]):
+            with patch("server.main._summary_public", return_value=summary):
+                result = await get_conversation_summary("main")
+            self.assertTrue(result["automatic_summary_recovered"])
+            self.assertEqual(result["automatic_summary_error"], diagnostic["summary_detail"])
+            for changed in ({"estimated_summary_tokens": 26000},
+                            {"updated_at": "2026-12-27T17:09:00Z"},
+                            {"covered_through_message_id": 2542}):
+                with patch("server.main._summary_public", return_value={**summary, **changed}):
+                    result = await get_conversation_summary("main")
+                self.assertFalse(result["automatic_summary_recovered"])
 
     async def test_regeneration_previews_original_messages_without_overwriting_until_confirmed(self):
         from server.main import (

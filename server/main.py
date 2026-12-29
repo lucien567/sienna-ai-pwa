@@ -56,6 +56,7 @@ from server.context_projection import (
 from server.events import EventHub
 from server.model_calls import background_state, set_background_enabled, call_scope, current_call, paused_connections, connection_pause_reason
 from server.provider_usage import normalize_codex_usage
+from server.siwc_client import SIWCError
 from server.integrations import LocalExecutor, ProviderError, _system_prompt
 from server.image_input import prepare_image
 from server.memory_tags import private_tag_counts
@@ -409,7 +410,7 @@ class RecallModelRoute(BaseModel):
 class MemoryOrganizerSettings(BaseModel):
     enabled: bool = DEFAULT_ORGANIZER_SETTINGS["enabled"]
     trigger_tokens: int = Field(default=DEFAULT_ORGANIZER_SETTINGS["trigger_tokens"], ge=128, le=8000)
-    model_provider: Literal["follow", "codex", "claude_code_cli", "openai_compatible", "anthropic_compatible"] = "follow"
+    model_provider: Literal["follow", "codex", "claude_code_cli", "openai_compatible", "anthropic_compatible", "siwc"] = "follow"
     profile_id: str = Field(default="", max_length=100)
     model: str = Field(default="", max_length=200)
     rules: str = Field(default=DEFAULT_ORGANIZER_SETTINGS["rules"], max_length=4000)
@@ -459,7 +460,7 @@ class SummarySettingsUpdate(BaseModel):
     chunk_tokens: int = Field(default=25_000, ge=5_000, le=200_000)
     output_safety_tokens: int = Field(default=12_000, ge=1_000, le=40_000)
     base_rules: str = Field(min_length=1, max_length=8_000)
-    model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"] = "follow"
+    model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc"] = "follow"
     model: str = Field(default="", max_length=200)
     profile_id: str = Field(default="", max_length=200)
 
@@ -697,9 +698,9 @@ async def _generate_isolated_text(
         if len(answer) > 36_000:
             raise ValueError("memory action output exceeded the limit")
         return answer
-    if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+    if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible", "siwc"}:
         raise ProviderError("unsupported summary provider")
-    api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible"} else None
+    api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible", "siwc"} else None
     answer = await local_executor.execute({
         "_summary_only": True,
         "_organizer_only": organizer or dream,
@@ -727,7 +728,7 @@ async def _generate_isolated_text(
 
 def _summary_input_scale(conversation_id, options):
     provider, model, profile_id = _isolated_route(conversation_id, options)
-    if provider not in {"openai_compatible", "anthropic_compatible"}:
+    if provider not in {"openai_compatible", "anthropic_compatible", "siwc"}:
         return 1.0
     try:
         route = local_executor.resolve_route(provider, profile_id, model)
@@ -1296,7 +1297,7 @@ async def _memory_model_connections() -> list[dict]:
 def _validate_text_model_selection(settings: dict, previous: dict, purpose: str | None = None) -> None:
     route_fields = ("model_provider", "profile_id", "model")
     provider, profile_id, model = (settings[field] for field in route_fields)
-    if provider not in {"anthropic_compatible", "openai_compatible"}:
+    if provider not in {"anthropic_compatible", "openai_compatible", "siwc"}:
         return
     try:
         if any(settings[field] != previous.get(field) for field in route_fields):
@@ -1470,6 +1471,52 @@ def get_collection_image(image_id: int, thumbnail: bool = False):
         return Response(content=data,media_type=mime,headers={"Cache-Control":"private, no-store"})
     except ValueError as error:
         raise HTTPException(404,str(error)) from error
+
+
+@app.get("/relay/app/collections/thumbnail/{image_id}")
+def get_collection_work_thumbnail(image_id: int, key: str):
+    from server.collections import work_thumbnail_path
+    try:
+        data = work_thumbnail_path(storage, image_id, key).read_bytes()
+        return Response(content=data, media_type="image/png", headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+    except (ValueError, FileNotFoundError):
+        # The relay's generic exception formatter omits exception headers.
+        # Return directly so browsers cannot cache a not-yet-generated preview.
+        return JSONResponse({"error": "作品预览尚未生成或已失效"}, status_code=404,
+                            headers={"Cache-Control": "no-store"})
+
+
+@app.post("/relay/app/collections/thumbnail/{image_id}")
+async def save_collection_work_thumbnail(image_id: int, key: str, request: Request):
+    from server.collections import THUMBNAIL_LIMIT, save_work_thumbnail
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > THUMBNAIL_LIMIT:
+            raise HTTPException(413, "作品预览图片过大")
+    try:
+        return save_work_thumbnail(storage, image_id, key, bytes(content))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/relay/app/collections/thumbnail/{image_id}/failure")
+def report_collection_thumbnail_failure(image_id: int, key: str, body: dict):
+    from server.collections import work_thumbnail_path
+    import logging
+    try:
+        work_thumbnail_path(storage, image_id, key)
+        stage, reason = body.get("stage", "unknown"), body.get("reason", "Error")
+        if not isinstance(stage, str) or stage not in {"scene", "clone", "decode", "encode", "timeout", "message", "save", "unknown"}:
+            raise ValueError("无效的预览阶段")
+        if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,40}", reason):
+            raise ValueError("无效的预览错误")
+        logging.getLogger("uvicorn.error.collection").warning(
+            "collection_thumbnail_failed id=%s stage=%s reason=%s", image_id, stage, reason)
+        return {"recorded": True}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @app.get("/relay/app/collections/share-source/{message_id}/{index}")
@@ -1892,7 +1939,11 @@ async def get_conversation_summary(conversation_id: str):
         item for item in recent_reply_diagnostics()
         if item.get("conversation_id") == conversation_id and item.get("summary_status")
     ), {})
-    return {**summary, "automatic_summary_error": automatic.get("summary_detail") or ""}
+    detail = automatic.get("summary_detail") or ""
+    recovered = bool(detail and summary["updated_at"] > str(automatic.get("recorded_at") or "")
+                     and summary["estimated_summary_tokens"] <= summary["capacity_tokens"]
+                     and (summary["covered_through_message_id"] or 0) >= (automatic.get("summary_covered_through_id") or 0))
+    return {**summary, "automatic_summary_error": detail, "automatic_summary_recovered": recovered}
 
 
 @app.put("/relay/app/conversations/{conversation_id}/summary/preferences")
@@ -2144,7 +2195,8 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
 
 
 @app.post("/relay/app/upload", status_code=201)
-async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
+async def upload_attachment(request: Request, name: str = Query(min_length=1),
+                            purpose: Literal["original", "chat"] = "original") -> dict[str, object]:
     content = bytearray()
     encoded = request.headers.get("content-type", "").split(";", 1)[0].lower() == "application/json"
     limit = ((attachment_store.max_bytes + 2) // 3 * 4 + 1024) if encoded else attachment_store.max_bytes
@@ -2166,6 +2218,7 @@ async def upload_attachment(request: Request, name: str = Query(min_length=1)) -
         name,
         content_type,
         bytes(content),
+        purpose=purpose,
     )
 
 
@@ -2181,6 +2234,7 @@ async def upload_image_chunk(request: Request) -> dict[str, object]:
         data = base64.b64decode(payload["data"], validate=True)
         result = attachment_store.upload_image_chunk(
             payload["id"], payload["offset"], payload["total"], payload["name"], payload["type"], data,
+            purpose=payload.get("purpose", "original"),
         )
         asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
         return result
@@ -2337,6 +2391,7 @@ async def get_capability_center():
         "codex": "ready" if codex == "ready" else "unavailable",
         "claude_code_cli": "ready" if claude == "ready" else "unavailable",
         "openai_compatible": "configured" if "openai_compatible" in configured else "unavailable",
+        "siwc": "configured" if "siwc" in configured else "unavailable",
         "anthropic_compatible": "configured" if "anthropic_compatible" in configured else "unavailable",
         "reading_mcp": "configured" if os.environ.get("READING_MCP_TOKEN") else "unavailable",
         "workroom_codex": "conditional" if workroom is not None else "unavailable",
@@ -2378,7 +2433,7 @@ async def get_capability_center():
         states["voice"] = "unavailable"
     web_search_channels = {
         name: "unavailable" if channels[name] == "unavailable" else "unverified"
-        for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
+        for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli", "siwc")
     }
     if codex == "ready" and codex_web_search_supported():
         web_search_channels["codex"] = "available"
@@ -2479,6 +2534,58 @@ async def update_chat_model_settings(body: ChatModelSettingsUpdate):
         }
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
+
+
+# SIWC is a local user operation, not a model tool or a Codex session.
+@app.get("/relay/app/settings/siwc")
+async def siwc_status():
+    return {**local_executor.siwc.status(), "models": local_executor.siwc_profiles()}
+
+
+@app.post("/relay/app/settings/siwc/login")
+async def siwc_login():
+    try:
+        return await local_executor.siwc.start_login()
+    except SIWCError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/relay/app/settings/siwc/logout")
+async def siwc_logout():
+    if reply_coordinator.any_busy:
+        return JSONResponse({"error": "请等回复结束后再退出授权"}, status_code=409)
+    try:
+        return await local_executor.siwc.logout()
+    except SIWCError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/relay/app/settings/siwc/models")
+async def siwc_models():
+    try:
+        await local_executor.siwc.run_async("models")
+        return {"claude": await local_executor.settings()}
+    except SIWCError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+class SIWCReasoning(BaseModel):
+    model: str = Field(max_length=200)
+    effort: str = Field(max_length=50)
+
+
+@app.put("/relay/app/settings/siwc/reasoning")
+async def siwc_reasoning(body: SIWCReasoning):
+    if reply_coordinator.any_busy:
+        return JSONResponse({"error": "请等回复结束后再修改推理配置"}, status_code=409)
+    try:
+        local_executor.save_siwc_reasoning(body.model, body.effort)
+        return {"claude": await local_executor.settings()}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+app.router.add_event_handler("shutdown", local_executor.siwc.cancel_login)
 
 
 @app.put("/relay/app/settings/claude/{provider}")

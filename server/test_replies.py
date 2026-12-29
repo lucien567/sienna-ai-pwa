@@ -1135,6 +1135,25 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.history("temporary", 0, 10), [])
         await stream.aclose()
 
+    async def test_legacy_main_can_be_deleted_without_losing_memories_or_other_summary(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.bind_conversation("other", "codex", "codex")
+        old = self.storage.save_message("main", "sienna", "codex", "user", "可以使用吗？", [])
+        other = self.storage.save_message("other", "sienna", "codex", "user", "继续保留", [])
+        memory = self.storage.create_memory("独立保存的旧会话记忆", old["id"])
+        sources = self.storage.memory_sources(memory["id"])
+        summary = {"version": 2, "capsule": {"text": "其他会话摘要"}}
+        self.storage.save_context_state("other", summary)
+        await self.coordinator.delete_conversation("main")
+        self.assertIsNone(self.storage.get_conversation("main"))
+        self.assertEqual(self.storage.history("main", 0, 10), [])
+        self.assertEqual(self.storage.history("other", 0, 10)[0]["id"], other["id"])
+        self.assertEqual(json.loads(self.storage.get_conversation("other")["context_state"]), summary)
+        self.assertEqual(self.storage.memory_sources(memory["id"]), sources)
+        with self.storage._database() as db:
+            retained = dict(db.execute("SELECT * FROM long_term_memories WHERE id=?", (memory["id"],)).fetchone())
+        self.assertEqual(retained, memory)
+
     @staticmethod
     def _admitted(bucket_id, content):
         return {
