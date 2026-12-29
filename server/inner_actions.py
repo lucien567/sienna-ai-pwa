@@ -863,19 +863,22 @@ class ActionService:
                         details["collection_actions"] = receipts
                 if self.continuity and decision == "execute" and body:
                     from server.capabilities import prepare_hook_text_actions
+                    from server.image_routes import resolve_image_route, use_image_route
                     # Recheck the original destination before submitting any deferred image.
                     if action == "send_message":
                         with self.storage._database() as db:
                             current = db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna' AND conversation_id=?",
                                                  (item["conversation_id"],)).fetchone()[0]
                         if item.get("appointment_id") or (not self.busy(item["conversation_id"]) and current == item["last_user"]):
-                            body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=True)
+                            with use_image_route(resolve_image_route(self.storage, details.get("provider_id", ""))):
+                                body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=True)
                         elif '<home-actions>' in body and '"capability"' in body:
                             details.update(status="cancelled", reason="目标会话已开始新一轮交流")
                             await asyncio.to_thread(self._finish, item, details, "cancelled", details["reason"])
                             return
                     elif action == "write":
-                        body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=False)
+                        with use_image_route(resolve_image_route(self.storage, details.get("provider_id", ""))):
+                            body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=False)
                     if not body:
                         raise ValueError("行动正文为空")
             except asyncio.CancelledError:
@@ -928,6 +931,13 @@ DECISION_FORMAT = (
     "schedule/defer/cancel 可带列表中的 intent_id 来修改或取消安排。"
 )
 
+HOOK_EXTERNAL_IMAGE_RULES = (
+    "若无需再读取生图结果即可决定行动，可在 body 的 <home-actions> 数组中登记 "
+    '{"type":"capability","capability":"image.generate","arguments":{"prompt":"..."}} '
+    "或 image.edit（参数沿用同一技能）。应用提交后，send_message 自动附真实任务图片；write 可保存随记并提交任务。"
+    "需要根据图片或任务结果继续判断时正常使用工具。"
+)
+
 HOOK_DECISION_RULES = REPLY_GUIDE + (
     "这是一次自主行动判断，资料仅供参考。"
     "automatic 为 true 时可选择所列能力，为 false 时只可执行 intent 指定的能力。"
@@ -939,15 +949,17 @@ HOOK_DECISION_RULES = REPLY_GUIDE + (
     "完成工具操作后可选择 none，表示不再执行后续行动。最终只返回一个 JSON 对象。"
     "send_message 的 body 使用聊天 Markdown、作品代码块及已登记的图片位置协议；"
     "来源引用可使用 <home-actions> 中的 source_quote（真实历史消息 ID）。"
-    "若无需再读取生图结果即可决定行动，可在 body 的 <home-actions> 数组中登记 "
-    '{"type":"capability","capability":"image.generate","arguments":{"prompt":"..."}} '
-    "或 image.edit（参数沿用同一技能）。应用提交后，send_message 自动附真实任务图片；write 可保存随记并提交任务。"
-    "需要根据图片或任务结果继续判断时正常使用工具。"
-
-    "普通聊天专属的私密标签与交流满足度结算不适用于此后台决策。"
+    + HOOK_EXTERNAL_IMAGE_RULES
+    + "普通聊天专属的私密标签与交流满足度结算不适用于此后台决策。"
     "只返回以下结构，由应用执行行动："
     + DECISION_FORMAT
 )
+
+
+def hook_decision_rules():
+    from server.image_routes import current_image_route
+    route = current_image_route.get()
+    return HOOK_DECISION_RULES.replace(HOOK_EXTERNAL_IMAGE_RULES, route.guide) if route.mode == "native" else HOOK_DECISION_RULES
 
 
 def parse_background_json(text):
