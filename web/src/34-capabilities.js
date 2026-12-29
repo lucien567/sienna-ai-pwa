@@ -133,7 +133,8 @@ async function loadCapabilitySkill(item, body) {
   body.replaceChildren(capabilityElement("p", "muted", "读取说明…"));
   const path = `${API}/app/capabilities/skills/${encodeURIComponent(item.id)}`;
   try {
-    const response = await fetch(path, { headers: auth() });
+    const channel = typeof providerId === "string" ? providerId : "codex";
+    const response = await fetch(path + "?channel=" + encodeURIComponent(channel), { headers: auth() });
     if (!response.ok) throw new Error("说明读取失败");
     const detail = await response.json();
     body.replaceChildren();

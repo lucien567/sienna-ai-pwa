@@ -2525,6 +2525,59 @@ for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["
   document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }
 
+const imageRouteForm = document.querySelector("#imagenRouteForm");
+const imageChannel = document.querySelector("#imagenChannel");
+const imageRouteSelect = document.querySelector("#imagenRoute");
+let imageRouteData = {routes:{}, native_channels:[]};
+function renderImageRoute() {
+  imageRouteSelect.value = imageRouteData.routes[imageChannel.value] || "";
+  updateImageRouteHint();
+}
+function updateImageRouteHint() {
+  const native = imageRouteSelect.value === "native";
+  document.querySelector("#imagenRouteHint").textContent = native
+    ? imageRouteData.native_channels.includes(imageChannel.value)
+      ? "由模型自主使用渠道原生生图；小家保存并交付原图。是否支持以当前模型和渠道实际工具为准，失败不会切换服务。"
+      : "当前渠道适配尚未接入原生生图，选择后生成不可用；不会改用外接服务。"
+    : imageRouteSelect.value === "external"
+      ? imageChannel.value === "claude_code_cli"
+        ? "Claude CLI 当前未接入小家生图工具，生成不可用；不会切换为原生生图。"
+        : imageChannel.value === "codex"
+          ? "使用下方默认外接服务，关闭 Codex 原生生图。配置或执行失败不会切换渠道。"
+          : "使用下方默认外接服务。配置或执行失败不会切换渠道。"
+      : "该模型渠道未设置生图方式，保持原有行为。每个模型渠道分别保存，设置从下一次调用生效。";
+  if (typeof updateImageTestControls === "function") updateImageTestControls();
+}
+async function loadImageRoutes() {
+  try {
+    const response = await fetch(API + "/app/imagen/routes", {headers:auth()});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "读取生图方式失败");
+    imageRouteData = result;
+    renderImageRoute();
+  } catch (error) { document.querySelector("#imagenRouteStatus").textContent = error.message; }
+}
+imageChannel.addEventListener("change", renderImageRoute);
+imageRouteSelect.addEventListener("change", updateImageRouteHint);
+imageRouteForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = imageRouteForm.querySelector("button");
+  button.disabled = true;
+  try {
+    const channel = imageChannel.value, mode = imageRouteSelect.value;
+    const response = await fetch(API + "/app/imagen/routes", {
+      method:"PUT", headers:{...auth(), "Content-Type":"application/json"}, body:JSON.stringify({channel, mode}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "保存生图方式失败");
+    imageRouteData = result;
+    renderImageRoute();
+    document.querySelector("#imagenRouteStatus").textContent = "已保存，下一次调用生效";
+    capabilityData = null;
+  } catch (error) { document.querySelector("#imagenRouteStatus").textContent = error.message; }
+  finally { button.disabled = false; }
+});
+
 const imageForm = document.querySelector("#imagenForm");
 const imageProfiles = document.querySelector("#imagenProfiles");
 const imageModels = document.querySelector("#imagenModels");
@@ -2609,6 +2662,8 @@ async function imageConfigRequest(path = "", method = "GET", body) {
   fillImageProfile(imageProfiles.value);
 }
 async function loadImageProfiles() {
+  imageChannel.value = ["codex", "openai_compatible", "anthropic_compatible", "claude_code_cli"].includes(providerId) ? providerId : "codex";
+  await loadImageRoutes();
   imageTestButton.disabled = true;
   try { await imageConfigRequest(); }
   catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
@@ -2721,6 +2776,7 @@ let imageTestJob = null;
 let imageTestTimer = 0;
 let imageTestVersion = 0;
 let imageTestSubmitting = false;
+let imageTestChecking = false;
 let imageTestResultUrls = "";
 const imageTestReferenceInput = document.querySelector("#imagenTestReferenceInput");
 const imageTestReferencePick = document.querySelector("#imagenTestReferencePick");
@@ -2737,7 +2793,14 @@ function formatImageTestSize(bytes) {
   if (value >= 1024) return `${Math.round(value / 1024)} KB`;
   return `${value} B`;
 }
+function selectedImageTestRoute() {
+  return {channel: imageChannel.value, mode: imageRouteSelect.value, native: imageRouteSelect.value === "native"};
+}
 function imageTestEditCapability() {
+  const route = selectedImageTestRoute();
+  if (route.native) return route.channel === "codex"
+    ? {ok: true, limit: 16, reason: ""}
+    : {ok: false, limit: 0, reason: "当前渠道尚未接入原生生图测试；不会改用外接服务。"};
   if (!imageForm.elements.edit_enabled.checked) {
     return {ok: false, limit: 0, reason: "当前配置未启用修图，请先在高级接口设置中开启「支持修图」。"};
   }
@@ -2748,20 +2811,28 @@ function imageTestEditCapability() {
 }
 function updateImageTestControls() {
   const active = !!imageTestJob && activeImageJobs.has(imageTestJob.status);
+  const busy = imageTestSubmitting || imageTestChecking;
   const uploading = imageTestUploading > 0;
   const capability = imageTestEditCapability();
   const unsupported = imageTestReferences.length > 0 && !capability.ok;
-  imageTestButton.disabled = active || imageTestSubmitting || uploading || unsupported;
+  const route = selectedImageTestRoute();
+  const unavailable = route.native && route.channel !== "codex";
+  imageTestButton.disabled = active || busy || uploading || unsupported || unavailable;
+  document.querySelector("#imagenTestRouteHint").textContent = unavailable
+    ? "当前渠道尚未接入原生生图测试，不会改用外接服务。"
+    : route.native ? "本次使用 Codex 当前所选模型的原生生图，无需填写外接服务。测试可能产生费用，结果仅保存在测试区。"
+    : route.mode === "external" ? "本次使用下方外接服务表单（含未保存的修改）。测试可能产生费用。"
+    : "保持原有行为：沿用外接服务表单测试。要测试原生生图，请在上方明确选择。测试可能产生费用。";
   imageTestButton.textContent = active ? "任务进行中…" : uploading ? "参考图片上传中…" : imageTestReferences.length ? "测试修图" : "测试生成图片";
-  imageTestResume.disabled = active || imageTestSubmitting || uploading;
-  imageTestReferencePick.disabled = active || imageTestSubmitting || uploading;
+  imageTestResume.disabled = active || busy || uploading;
+  imageTestReferencePick.disabled = active || busy || uploading || unavailable;
   imageTestReferenceHint.classList.toggle("is-warning", unsupported);
   imageTestReferenceHint.textContent = !imageTestReferences.length
-    ? "不添加参考图片时调用生图接口。"
+    ? route.native ? "可添加参考图片交给原生工具修改；是否支持以当前模型为准。" : "不添加参考图片时调用生图接口。"
     : !capability.ok ? `修图不可用：${capability.reason}`
-    : `已选择 ${imageTestReferences.length} / ${capability.limit} 张参考图片，测试将调用修图接口。`;
+    : `已选择 ${imageTestReferences.length} / ${capability.limit} 张参考图片，测试将使用${route.native ? "原生工具修改图片" : "修图接口"}。`;
   for (const button of imageTestReferenceList.querySelectorAll("button[data-reference-remove]")) {
-    button.disabled = active || imageTestSubmitting || uploading;
+    button.disabled = active || busy || uploading;
   }
 }
 function renderImageTestReferences() {
@@ -2874,7 +2945,7 @@ function renderImageTest(job) {
   updateImageTestControls();
   if (job) {
     const elapsed = (job.elapsed_ms / 1000).toFixed(1);
-    imageTestStatus.textContent = `${imageJobText(job)} · ${elapsed} 秒` + (job.upstream_status ? ` · 上游 ${job.upstream_status}` : "") + (job.upstream_id ? `
+    imageTestStatus.textContent = `${job.test_mode === "native" ? "Codex 原生" : "外接服务"}${job.model ? " · " + job.model : ""} · ${imageJobText(job)} · ${elapsed} 秒` + (job.upstream_status ? ` · 上游 ${job.upstream_status}` : "") + (job.upstream_id ? `
 上游任务 ${job.upstream_id}` : "");
   } else imageTestStatus.textContent = "";
   const attachments = job?.result?.attachments || [];
@@ -2906,12 +2977,16 @@ async function loadImageTest() {
   if (imageTestSubmitting) return;
   clearTimeout(imageTestTimer);
   const version = ++imageTestVersion;
-  imageTestButton.disabled = true;
+  imageTestChecking = true;
+  updateImageTestControls();
   try {
     const response = await fetch(API + "/app/imagen/config/test/latest", {headers:auth()});
     if (!response.ok) throw new Error("任务状态读取失败");
     const job = await response.json();
-    if (version === imageTestVersion) renderImageTest(job);
+    if (version === imageTestVersion) {
+      imageTestChecking = false;
+      renderImageTest(job);
+    }
   } catch (error) {
     if (version !== imageTestVersion) return;
     imageTestStatus.textContent = error.message + "，正在重新查询原任务…";
@@ -2919,6 +2994,7 @@ async function loadImageTest() {
   }
 }
 async function submitImageTest(path, body) {
+  if (imageTestSubmitting || imageTestChecking) return;
   imageTestSubmitting = true;
   ++imageTestVersion;
   clearTimeout(imageTestTimer);
@@ -2939,6 +3015,7 @@ async function submitImageTest(path, body) {
     renderImageTest(result);
   } catch (error) {
     imageTestSubmitting = false;
+    imageTestChecking = true;
     imageTestStatus.textContent = "请求结果未知，正在查询原测试任务…";
     updateImageTestControls();
     scheduleImageTest();
@@ -2947,9 +3024,17 @@ async function submitImageTest(path, body) {
 imageTestForm.addEventListener("submit", event => {
   event.preventDefault();
   if (imageTestButton.disabled) return;
-  if (!imageForm.elements.base_url.reportValidity() || !imageForm.elements.model.reportValidity()) return;
-  const profile = currentImageProfile();
-  profile.label ||= "测试配置";
+  const route = selectedImageTestRoute();
+  if (route.native && route.channel !== "codex") {
+    imageTestStatus.textContent = "当前渠道尚未接入原生生图测试；不会改用外接服务。";
+    return;
+  }
+  let profile;
+  if (!route.native) {
+    if (!imageForm.elements.base_url.reportValidity() || !imageForm.elements.model.reportValidity()) return;
+    profile = currentImageProfile();
+    profile.label ||= "测试配置";
+  }
   const prompt = imageTestForm.elements.prompt.value.trim();
   if (!prompt) {
     imageTestStatus.textContent = "请输入测试提示词";
@@ -2975,7 +3060,8 @@ imageTestForm.addEventListener("submit", event => {
       return;
     }
   }
-  void submitImageTest("", {profile, prompt, references, request_id: crypto.randomUUID().replaceAll("-", "")});
+  void submitImageTest("", {channel:route.channel, mode:route.mode, ...(profile ? {profile} : {}),
+    prompt, references, request_id: crypto.randomUUID().replaceAll("-", "")});
 });
 imageTestResume.onclick = () => {
   if (imageTestJob?.can_resume && !imageTestResume.disabled) void submitImageTest("/" + encodeURIComponent(imageTestJob.id) + "/resume");

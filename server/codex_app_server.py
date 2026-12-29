@@ -44,6 +44,7 @@ class CodexAppServerEvent:
     turn_usage: dict | None = None
     final_agent_text: str = ""
     sources: tuple[dict[str, str], ...] = ()
+    image: dict | None = None
 
 
 class _TurnDeadline:
@@ -605,6 +606,13 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                 continue
 
             item = params.get("item") or {}
+            if method == "item/completed" and item.get("type") == "imageGeneration":
+                if params.get("threadId", thread_id) != thread_id or params.get("turnId", turn_id) != turn_id:
+                    continue
+                yield CodexAppServerEvent("image_generated", image={
+                    **item, "thread_id": thread_id, "turn_id": turn_id,
+                })
+                continue
             if method == "item/completed" and item.get("type") == "agentMessage":
                 item_text = item.get("text")
                 if isinstance(item_text, str) and item_text:

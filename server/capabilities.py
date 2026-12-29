@@ -13,6 +13,7 @@ from server.visual_works import VISUAL_WORK_SIZE_GUIDE, VisualRead, works
 from server.native_memory_tools import CORE_INSTRUCTIONS, INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 from server.web_tools import WebToolError, fetch_page, search_web
 from server.chat_sources import merge_sources, sources_from_public_result
+from server.image_routes import current_image_route
 
 CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
 TOOL_CHANNELS = CHAT_CHANNELS[:3]
@@ -379,7 +380,9 @@ def chat_tools(continuity):
 
 
 def compact_directory() -> str:
-    items = [f"{item.id}：{item.description}" for item in CAPABILITIES if item.kind in MODEL_KINDS]
+    route = current_image_route.get()
+    items = [f"{item.id}：{route.description if item.id == 'image_generation' and route.mode else item.description}"
+             for item in CAPABILITIES if item.kind in MODEL_KINDS]
     return (
         "小家能力目录（具体可用性以本轮应用规则和工具为准）。"
         "可用 " + READ_SKILL + " 按 ID 查看详细说明；"
@@ -456,6 +459,14 @@ def read_skill(storage, skill_id, *, model_only=False):
         preferences = [label + "：" + profile[key] for key, label in
                        (("positive_prompt", "正向提示词"), ("negative_prompt", "负向提示词")) if profile.get(key)]
         detail["configured_instructions"] = "\n".join(preferences)
+        route = current_image_route.get()
+        if route.mode == "native":
+            detail.update(description=route.description, guide=route.guide,
+                          configured_instructions="", operations=[_operation_public(OPERATION_BY_ID["image.status"])])
+        elif route.mode == "external":
+            detail["guide"] += " 用户已选择外接生图服务；不可自动切换到渠道原生生图。"
+    elif item.id == "appointments" and current_image_route.get().mode == "native":
+        detail["guide"] = item.guide.replace("image.generate/edit 可传 for_appointment=true，图片准备过程不会自动发送到聊天。", "")
     elif item.id == "memory_tags":
         from server.memory_tags import emit_instructions
         detail["guide"] = emit_instructions(chat=True, include_moods=False)
@@ -743,6 +754,8 @@ async def _call_chat_tool(continuity, name, arguments, current_message_id=None, 
             operation = OPERATION_BY_ID.get(operation_id(request.capability))
             if operation is None:
                 raise CapabilityError("unavailable", "该扩展能力未登记或不可用")
+            if operation.id in {"image.generate", "image.edit"} and current_image_route.get().mode == "native":
+                raise CapabilityError("unavailable", "用户已选择渠道原生生图，外接生图入口已关闭；不会自动切换")
             params = operation.arguments.model_validate(request.arguments)
             if operation.handler is not None:
                 result = await asyncio.to_thread(operation.handler, continuity, **params.model_dump())
@@ -891,7 +904,8 @@ def reading_mcp_tools():
             for name, description, properties, required in specs]
 
 
-def center_catalog(continuity, states, *, web_search_channels=None, web_tool_channels=None):
+def center_catalog(continuity, states, *, web_search_channels=None, web_tool_channels=None,
+                   image_channel_states=None, image_routes=None):
     tools = [{"scope": "chat", "channels": TOOL_CHANNELS, **tool} for tool in chat_tools(continuity)]
     # Workroom tools are documented from their actual definitions; never included in chat_tools.
     from server.workroom_tools import TOOLS as WORKROOM_TOOLS
@@ -905,6 +919,8 @@ def center_catalog(continuity, states, *, web_search_channels=None, web_tool_cha
             {
                 **asdict(item),
                 "status": states.get(item.id, "available"),
+                **({"channel_states": image_channel_states, "image_routes": image_routes or {}}
+                   if image_channel_states and item.id == "image_generation" else {}),
                 **({"channel_states": web_tool_channels} if web_tool_channels and item.id in {"web_search", "web_fetch"} else {}),
                 **({"native_channel_states": web_search_channels}
                    if web_search_channels and item.id == "web_search" else {}),

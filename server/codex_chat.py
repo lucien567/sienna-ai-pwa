@@ -7,7 +7,7 @@ import logging
 import os
 import shutil
 import tomllib
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
@@ -28,6 +28,7 @@ from server.model_input import build_model_input, serialize_messages as _seriali
 from server.processes import probe_local_cli
 from server.visual_works import VisualRead
 from server.capabilities import call_chat_tool, chat_tools, tool_instructions
+from server.image_routes import resolve_image_route, use_image_route
 
 
 _LOG = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ def codex_web_search_supported() -> bool:
 
 def build_codex_command(
     personalization: str = "", *, native_memory: bool = False, persisted_chat: bool = False, web_search: bool = False,
+    native_image: bool | None = None,
 ) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
@@ -82,6 +84,8 @@ def build_codex_command(
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    if native_image is not None:
+        overrides.append(f"features.image_generation={str(native_image).lower()}")
     if persisted_chat:
         overrides.append("features.memories=false")
     if current_call.get() and current_call.get().automatic:
@@ -214,6 +218,7 @@ def _codex_events(
     current_message_id: int | None = None, hook_context=None, chat=None, web_search: bool = False,
 ):
     native_tools = {}
+    image_route = resolve_image_route(space_continuity.storage, "codex") if space_continuity is not None else None
     if space_continuity is not None:
         remaining = max(0, 16 - len(image_paths))
         async def call(name, arguments):
@@ -236,8 +241,11 @@ def _codex_events(
 
         native_tools = {"dynamic_tools": chat_tools(space_continuity), "call_dynamic_tool": call}
         if command is None:
-            command = build_codex_command(personalization, native_memory=True, persisted_chat=chat is not None,
-                                          web_search=web_search)
+            with use_image_route(image_route):
+                command = build_codex_command(personalization, native_memory=True, persisted_chat=chat is not None,
+                                              web_search=web_search)
+    if command is not None and image_route and image_route.native_enabled is not None:
+        command = [*command[:-2], "-c", f"features.image_generation={str(image_route.native_enabled).lower()}", *command[-2:]]
     events = stream_codex_app_server(
         command or build_codex_command(personalization, web_search=web_search),
         env=build_chat_environment(),
@@ -252,28 +260,39 @@ def _codex_events(
     )
 
     scope = current_call.get()
-    if scope is None or scope.storage is None:
-        return events
 
     async def observed():
-        with ModelAttempt(scope.storage, codex_route(model)) as attempt:
-            attempt.check_background()
-            if chat:
-                chat.attempt = attempt
+        with (use_image_route(image_route) if image_route else nullcontext()), (
+            ModelAttempt(scope.storage, codex_route(model)) if scope and scope.storage else nullcontext()
+        ) as attempt:
+            if attempt:
+                attempt.check_background()
+                if chat:
+                    chat.attempt = attempt
             async with aclosing(events):
                 async for event in events:
-                    if event.kind == "request_dispatching":
-                        attempt.submitted()
-                        attempt.observe_usage(None, event.text)
-                    elif event.kind == "request_submitted":
-                        attempt.accepted()
-                    elif event.kind == "reconnect_started":
-                        attempt.check_background()
-                        attempt.reconnect()
-                    elif event.kind == "usage":
-                        attempt.observe_usage(event.turn_usage or event.usage)
-                    elif event.kind == "completed":
-                        attempt.response()
+                    if attempt:
+                        if event.kind == "request_dispatching":
+                            attempt.submitted()
+                            attempt.observe_usage(None, event.text)
+                        elif event.kind == "request_submitted":
+                            attempt.accepted()
+                        elif event.kind == "reconnect_started":
+                            attempt.check_background()
+                            attempt.reconnect()
+                        elif event.kind == "usage":
+                            attempt.observe_usage(event.turn_usage or event.usage)
+                        elif event.kind == "completed":
+                            attempt.response()
+                    if event.kind == "image_generated" and space_continuity is not None:
+                        service = getattr(space_continuity, "visual_service", None)
+                        source = hook_context.source() if hook_context else (
+                            space_continuity.storage.message_by_id(current_message_id) if current_message_id else None)
+                        if service and source:
+                            if hook_context:
+                                hook_context.authorize(space_continuity.storage, "image.generate")
+                            # Import the completed artifact only. This never submits a generation request.
+                            await service.import_codex_image(source, event.image, codex_home=_CHAT_HOME)
                     yield event
 
     return observed()
