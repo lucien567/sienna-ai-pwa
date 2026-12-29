@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Callable, Literal
+from server.image_routes import image_routes, save_image_route, resolve_image_route, use_image_route
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Path as ApiPath, Query, Request, Response
@@ -192,6 +193,22 @@ def image_configs():
     return visual_service.profiles()
 
 
+@app.get("/relay/app/imagen/routes")
+def get_image_routes():
+    return {"routes": image_routes(storage), "native_channels": ["codex"]}
+
+
+class ImageRouteUpdate(BaseModel):
+    channel: Literal["codex", "openai_compatible", "anthropic_compatible", "claude_code_cli"]
+    mode: Literal["", "native", "external"]
+
+
+@app.put("/relay/app/imagen/routes")
+def update_image_route(body: ImageRouteUpdate):
+    save_image_route(storage, body.channel, body.mode)
+    return get_image_routes()
+
+
 @app.put("/relay/app/imagen/config")
 def save_image_config(profile: ImageProfile):
     try:
@@ -229,7 +246,9 @@ class ImageTestReference(BaseModel):
 
 
 class ImageTestRequest(BaseModel):
-    profile: ImageProfile
+    profile: ImageProfile | None = None
+    channel: Literal["codex", "openai_compatible", "anthropic_compatible", "claude_code_cli"] = "codex"
+    mode: Literal["", "native", "external"] = ""
     prompt: str = Field(min_length=1, max_length=4000)
     references: list[ImageTestReference] = Field(default_factory=list, max_length=16)
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -238,7 +257,7 @@ class ImageTestRequest(BaseModel):
 @app.post("/relay/app/imagen/config/test")
 async def test_image_generation(body: ImageTestRequest):
     try:
-        if not body.request_id:
+        if not body.request_id or not {"channel", "mode"} <= body.model_fields_set:
             raise ImageTestError("测试页面版本已更新，请刷新后再测试", status=409)
         if not body.prompt.strip():
             raise ImageTestError("请输入测试提示词", status=400)
@@ -250,6 +269,14 @@ async def test_image_generation(body: ImageTestRequest):
             raise ImageTestError("参考文件必须是图片", status=400)
         for index, reference in enumerate(references, 1):
             reference['reference'] = reference.get('name') or f'测试参考图 {index}'
+        if body.mode == "native":
+            if body.channel != "codex":
+                raise ImageTestError("当前模型渠道尚未接入原生生图测试；不会改用外接服务", status=400)
+            model = local_executor.chat_settings(codex_route()["model"])["resolved_model"]
+            result = await visual_service.test_native(body.prompt, model, body.request_id, references)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        if body.profile is None:
+            raise ImageTestError("请填写外接生图服务配置", status=400)
         return JSONResponse(await visual_service.test_generate(body.profile, body.prompt, body.request_id,
                                                               references=references),
                             headers={"Cache-Control": "no-store"})
@@ -627,10 +654,13 @@ async def _generate_isolated_text(
         job = {"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream,
                "model_input": options.get("model_input"), "personalization": options.get("personalization"),
                "hook_turn_data": options.get("hook_turn_data")}
-        policy = _system_prompt(job, for_api=True)
         hook_context = options.get("hook_context")
-        if hook_context:
-            policy += "\n\n" + tool_instructions()
+        with use_image_route(resolve_image_route(storage, "codex")):
+            policy = _system_prompt(job, for_api=True)
+            if hook_context:
+                from server.inner_actions import HOOK_DECISION_RULES, hook_decision_rules
+                prompt = prompt.replace(HOOK_DECISION_RULES, hook_decision_rules())
+                policy += "\n\n" + tool_instructions()
         if isinstance(job["model_input"], ModelInput):
             prompt = serialize_model_input(job["model_input"], include_application=False, layered=True)
         async for event in _codex_events(
@@ -2374,8 +2404,13 @@ async def get_capability_center():
         return "disabled" if not enabled else "conditional" if background_enabled else "paused"
 
     tool_state = "conditional" if any(channels[name] != "unavailable" for name in TOOL_CHANNELS) else "unavailable"
+    routes = image_routes(storage)
+    image_channel_states = {name: ("unavailable" if channels[name] == "unavailable" else
+        "conditional" if (name == "codex" and routes.get(name) != "external") or
+        (name in TOOL_CHANNELS and routes.get(name) != "native" and visual_service.profiles()["active"])
+        else "unavailable") for name in ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")}
     states = {
-        "image_generation": tool_state if visual_service.profiles()["active"] else "unavailable",
+        "image_generation": "conditional" if "conditional" in image_channel_states.values() else "unavailable",
         "image_read": tool_state,
         "core_memory": tool_state, "memory_lookup": tool_state, "history_lookup": tool_state,
         "skill_reference": tool_state,
@@ -2412,13 +2447,15 @@ async def get_capability_center():
         for name in TOOL_CHANNELS
     }
     return {**center_catalog(space_continuity, states, web_search_channels=web_search_channels,
-                             web_tool_channels=tool_channels), "channels": channels}
+                             web_tool_channels=tool_channels, image_channel_states=image_channel_states,
+                             image_routes=routes), "channels": channels}
 
 
 @app.get("/relay/app/capabilities/skills/{skill_id}")
-def get_capability_skill(skill_id: str):
+def get_capability_skill(skill_id: str, channel: Literal["codex", "openai_compatible", "anthropic_compatible", "claude_code_cli"] = "codex"):
     try:
-        return read_skill(storage, skill_id)
+        with use_image_route(resolve_image_route(storage, channel)):
+            return read_skill(storage, skill_id)
     except CapabilityError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 

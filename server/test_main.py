@@ -756,7 +756,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         uploaded = store.upload("ref.png", "image/png", b"1234")
         text = store.upload("note.txt", "text/plain", b"notes")
         profile = {"label": "test", "base_url": "https://example.test/v1", "model": "model", "key": "private"}
-        body = {"profile": profile, "prompt": "改色", "references": [uploaded], "request_id": "a" * 32}
+        body = {"profile": profile, "prompt": "改色", "references": [uploaded], "request_id": "a" * 32, "channel": "codex", "mode": "external"}
         with patch("server.main.attachment_store", store), patch("server.main.visual_service") as service:
             service.test_generate = AsyncMock(return_value={"id": "job", "status": "queued"})
             response = await self.request("POST", "/relay/app/imagen/config/test", body, headers=headers)

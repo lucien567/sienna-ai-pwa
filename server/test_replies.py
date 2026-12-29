@@ -601,6 +601,24 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(jobs[0]["attachments"]), 1)
         self.assertEqual(len(jobs[1]["attachments"]), 1)
 
+    async def test_retry_image_checks_current_model_before_updating_reply(self):
+        uploaded = self.attachments.upload("retry.png", "image/png", b"image")
+        await self.coordinator.submit("retry-image", "sienna", "codex", "codex", "识别图片", [uploaded])
+        await self.coordinator.wait_idle("retry-image")
+        source, reply = self.storage.history("retry-image", 0, 10)
+        self.storage.update_reply(reply["id"], "先前回复失败", "failed", source["id"])
+        await self.coordinator.switch_provider("retry-image", "anthropic_compatible")
+        self.executor.vision_error = "current model is not configured for image input"
+
+        with self.assertRaisesRegex(ReplyError, "not configured for image input"):
+            await self.coordinator.retry(reply["id"], "failure_retry")
+
+        saved = self.storage.message_by_id(reply["id"])
+        self.assertEqual(saved["reply_status"], "failed")
+        self.assertEqual(saved["text"], "先前回复失败")
+        self.assertFalse(self.coordinator.is_busy("retry-image"))
+        self.assertEqual(self.executor.jobs, [])
+
     async def test_history_resend_previews_then_replaces_only_the_selected_tail(self):
         await self.coordinator.submit("rewrite", "sienna", "codex", "codex", "第一问", [])
         await self.coordinator.wait_idle("rewrite")

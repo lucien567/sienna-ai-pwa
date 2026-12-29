@@ -44,6 +44,7 @@ class CodexAppServerEvent:
     turn_usage: dict | None = None
     final_agent_text: str = ""
     sources: tuple[dict[str, str], ...] = ()
+    image: dict | None = None
 
 
 class _TurnDeadline:
@@ -537,7 +538,8 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
             if method == "error":
                 error = params.get("error") or params
                 detail = error.get("message") if isinstance(error, dict) else str(error)
-                if str(detail or "").startswith("Reconnecting..."):
+                will_retry = params.get("willRetry")
+                if will_retry is True or (will_retry is None and str(detail or "").startswith("Reconnecting...")):
                     reconnecting = True
                     yield CodexAppServerEvent("reconnect_started")
                     yield CodexAppServerEvent("activity")
@@ -604,6 +606,13 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                 continue
 
             item = params.get("item") or {}
+            if method == "item/completed" and item.get("type") == "imageGeneration":
+                if params.get("threadId", thread_id) != thread_id or params.get("turnId", turn_id) != turn_id:
+                    continue
+                yield CodexAppServerEvent("image_generated", image={
+                    **item, "thread_id": thread_id, "turn_id": turn_id,
+                })
+                continue
             if method == "item/completed" and item.get("type") == "agentMessage":
                 item_text = item.get("text")
                 if isinstance(item_text, str) and item_text:
