@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "14315728748061966649";
-import { createSummaryUi } from "./summary-ui.js?v=14315728748061966649";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14315728748061966649";
-import { renderMarkdown } from "./markdown.js?v=14315728748061966649";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14315728748061966649";
-import { createReadingRoom } from "./reading.js?v=14315728748061966649";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14315728748061966649";
-import { createVoiceSettings } from "./voice-settings.js?v=14315728748061966649";
-import { installSelectSheet } from "./select-sheet.js?v=14315728748061966649";
+const FRONTEND_BUILD = "17443326364156411572";
+import { createSummaryUi } from "./summary-ui.js?v=17443326364156411572";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17443326364156411572";
+import { renderMarkdown } from "./markdown.js?v=17443326364156411572";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=17443326364156411572";
+import { createReadingRoom } from "./reading.js?v=17443326364156411572";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17443326364156411572";
+import { createVoiceSettings } from "./voice-settings.js?v=17443326364156411572";
+import { installSelectSheet } from "./select-sheet.js?v=17443326364156411572";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=14315728748061966649";
+import { createMindUI } from "./mind-ui.js?v=17443326364156411572";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5324,6 +5324,58 @@ for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["
   document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }
 
+const imageRouteForm = document.querySelector("#imagenRouteForm");
+const imageChannel = document.querySelector("#imagenChannel");
+const imageRouteSelect = document.querySelector("#imagenRoute");
+let imageRouteData = {routes:{}, native_channels:[]};
+function renderImageRoute() {
+  imageRouteSelect.value = imageRouteData.routes[imageChannel.value] || "";
+  updateImageRouteHint();
+}
+function updateImageRouteHint() {
+  const native = imageRouteSelect.value === "native";
+  document.querySelector("#imagenRouteHint").textContent = native
+    ? imageRouteData.native_channels.includes(imageChannel.value)
+      ? "由模型自主使用渠道原生生图；小家保存并交付原图。是否支持以当前模型和渠道实际工具为准，失败不会切换服务。"
+      : "当前渠道适配尚未接入原生生图，选择后生成不可用；不会改用外接服务。"
+    : imageRouteSelect.value === "external"
+      ? imageChannel.value === "claude_code_cli"
+        ? "Claude CLI 当前未接入小家生图工具，生成不可用；不会切换为原生生图。"
+        : imageChannel.value === "codex"
+          ? "使用下方默认外接服务，关闭 Codex 原生生图。配置或执行失败不会切换渠道。"
+          : "使用下方默认外接服务。配置或执行失败不会切换渠道。"
+      : "该模型渠道未设置生图方式，保持原有行为。每个模型渠道分别保存，设置从下一次调用生效。";
+}
+async function loadImageRoutes() {
+  try {
+    const response = await fetch(API + "/app/imagen/routes", {headers:auth()});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "读取生图方式失败");
+    imageRouteData = result;
+    renderImageRoute();
+  } catch (error) { document.querySelector("#imagenRouteStatus").textContent = error.message; }
+}
+imageChannel.addEventListener("change", renderImageRoute);
+imageRouteSelect.addEventListener("change", updateImageRouteHint);
+imageRouteForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = imageRouteForm.querySelector("button");
+  button.disabled = true;
+  try {
+    const channel = imageChannel.value, mode = imageRouteSelect.value;
+    const response = await fetch(API + "/app/imagen/routes", {
+      method:"PUT", headers:{...auth(), "Content-Type":"application/json"}, body:JSON.stringify({channel, mode}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "保存生图方式失败");
+    imageRouteData = result;
+    renderImageRoute();
+    document.querySelector("#imagenRouteStatus").textContent = "已保存，下一次调用生效";
+    capabilityData = null;
+  } catch (error) { document.querySelector("#imagenRouteStatus").textContent = error.message; }
+  finally { button.disabled = false; }
+});
+
 const imageForm = document.querySelector("#imagenForm");
 const imageProfiles = document.querySelector("#imagenProfiles");
 const imageModels = document.querySelector("#imagenModels");
@@ -5408,6 +5460,8 @@ async function imageConfigRequest(path = "", method = "GET", body) {
   fillImageProfile(imageProfiles.value);
 }
 async function loadImageProfiles() {
+  imageChannel.value = ["codex", "openai_compatible", "anthropic_compatible", "claude_code_cli"].includes(providerId) ? providerId : "codex";
+  await loadImageRoutes();
   imageTestButton.disabled = true;
   try { await imageConfigRequest(); }
   catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
@@ -5917,7 +5971,8 @@ async function loadCapabilitySkill(item, body) {
   body.replaceChildren(capabilityElement("p", "muted", "读取说明…"));
   const path = `${API}/app/capabilities/skills/${encodeURIComponent(item.id)}`;
   try {
-    const response = await fetch(path, { headers: auth() });
+    const channel = typeof providerId === "string" ? providerId : "codex";
+    const response = await fetch(path + "?channel=" + encodeURIComponent(channel), { headers: auth() });
     if (!response.ok) throw new Error("说明读取失败");
     const detail = await response.json();
     body.replaceChildren();

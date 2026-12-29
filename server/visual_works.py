@@ -660,6 +660,13 @@ class VisualService:
                 "SELECT * FROM visual_jobs WHERE status IN ('queued','running','submitting','processing','delivering','poll_failed','download_failed')"
             )]
         for row in rows:
+            if row['protocol'] == 'codex_native':
+                if json.loads(row['request_data']).get('saved_path'):
+                    self.update(row['id'], status='download_failed')
+                    self.resume(self.job(row['id']))
+                else:
+                    self.update(row['id'], status='download_failed', error='Codex 原图缺少可恢复的本地路径；不会重新生图')
+                continue
             delivery = json.loads(row['request_data'] or '{}').get('delivery_urls') or []
             done = {item.get('visual_index', 1) for item in stored_attachments(row['result'])}
             if row['status'] in ('delivering', 'download_failed') and delivery and all(index in done for index in range(1, len(delivery) + 1)):
@@ -789,6 +796,8 @@ class VisualService:
         return dict(row) if row else None
 
     def can_resume(self, row):
+        if row['protocol'] == 'codex_native':
+            return row['status'] == 'download_failed' and bool(json.loads(row['request_data']).get('saved_path'))
         if row['status'] not in RECOVERABLE_JOBS or not row['profile_snapshot'] or not row['submitted_at']:
             return False
         if time.time() - row['submitted_at'] > TASK_RETENTION:
@@ -936,7 +945,9 @@ class VisualService:
 
     def schedule(self, job_id):
         if job_id not in self.tasks:
-            task = asyncio.create_task(self.run(job_id))
+            row = self.job(job_id)
+            task = asyncio.create_task(self._resume_codex_import(job_id)
+                                       if row and row['protocol'] == 'codex_native' else self.run(job_id))
             self.tasks[job_id] = task
             task.add_done_callback(lambda finished: self.tasks.pop(job_id, None))
 
@@ -944,6 +955,89 @@ class VisualService:
         if row['id'] not in self.tasks and self.can_resume(row):
             self.update(row['id'], status='delivering' if row['upstream_status'] == 'completed' or row['status'] == 'download_failed' else 'processing')
             self.schedule(row['id'])
+
+    async def import_codex_image(self, source, item, *, codex_home):
+        """Register an already generated artifact. Never call the external generator."""
+        thread, turn, ident = (str(item.get(key) or '') for key in ('thread_id', 'turn_id', 'id'))
+        if not all((thread, turn, ident)):
+            raise ValueError('Codex 生图结果缺少事件标识')
+        fingerprint = 'codex:' + hashlib.sha256(json.dumps(
+            [str(Path(codex_home).resolve()), thread, turn, ident]).encode()).hexdigest()
+        self.initialize()
+        with self.storage._database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT * FROM visual_jobs WHERE fingerprint=?', (fingerprint,)).fetchone()
+            if old:
+                return self.public_job(dict(old))
+            job_id, at = uuid4().hex, time.time()
+            completed = item.get('status') == 'completed' and not item.get('failure')
+            request = {'prompt': item.get('revisedPrompt') or '', 'references': [],
+                       'codex_home': str(Path(codex_home).resolve()), 'thread_id': thread,
+                       'turn_id': turn, 'item_id': ident, 'saved_path': item.get('savedPath') or ''}
+            db.execute('''INSERT INTO visual_jobs(id,source,conversation,hook_decision_id,fingerprint,status,
+                purpose,request_data,protocol,task_mode,submission_state,upstream_id,upstream_status,
+                created_at,submitted_at,updated_at,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (job_id, source.get('id'), source['conversation_id'], source.get('hook_decision_id'), fingerprint,
+                 'delivering' if completed else 'failed', 'hook' if source.get('hook_decision_id') is not None else 'chat',
+                 json.dumps(request), 'codex_native', 'local', 'accepted', item.get('generationId') or ident,
+                 'completed' if completed else 'failed', at, at, at,
+                 '' if completed else 'Codex 原生生图未成功；不会改用外接服务'))
+        if completed:
+            await self._resume_codex_import(job_id, inline_result=item.get('result'))
+        else:
+            self.publish(job_id)
+        return self.public_job(self.job(job_id))
+
+    async def _resume_codex_import(self, job_id, *, inline_result=None):
+        task = asyncio.create_task(asyncio.to_thread(self._import_codex_result, job_id, inline_result=inline_result))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            self.publish(job_id)
+            raise
+        self.publish(job_id)
+
+    def _import_codex_result(self, job_id, *, inline_result=None):
+        attachment = None
+        try:
+            # Serialize import and result registration, including duplicate completion events.
+            with self.storage._database() as db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT * FROM visual_jobs WHERE id=?', (job_id,)).fetchone()
+                if not row or stored_attachments(row['result']):
+                    return
+                request = json.loads(row['request_data'])
+                limit = self.attachments.max_bytes
+                saved_path = request.get('saved_path')
+                if saved_path:
+                    root = (Path(request['codex_home']) / 'generated_images' / request['thread_id']).resolve()
+                    if root.parent != (Path(request['codex_home']) / 'generated_images').resolve():
+                        raise ValueError('invalid thread path')
+                    path = Path(saved_path).resolve()
+                    if not path.is_relative_to(root) or not path.is_file() or not 0 < path.stat().st_size <= limit:
+                        raise ValueError('invalid image path')
+                    data = path.read_bytes()
+                    with Image.open(io.BytesIO(data)) as image:
+                        mime = Image.MIME.get(image.format)
+                        image.verify()
+                    if mime not in {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}:
+                        raise ValueError('invalid image format')
+                elif isinstance(inline_result, str) and 0 < len(inline_result) <= (limit + 2) // 3 * 4 + 100:
+                    data, mime = decode_picture({'b64_json': inline_result}, limit)
+                else:
+                    raise ValueError('missing local artifact')
+                attachment = self.attachments.upload('Lucien artwork', mime, data)
+                attachment.update(source='generated', generation_prompt=request['prompt'],
+                                  visual_job=job_id, visual_index=1)
+                db.execute("UPDATE visual_jobs SET result=?,status='succeeded',error='',updated_at=? WHERE id=?",
+                           (json.dumps({'attachments': [attachment]}), time.time(), job_id))
+        except Exception:
+            if attachment:
+                self.attachments.delete_urls([attachment['url']])
+            with self.storage._database() as db:
+                db.execute("UPDATE visual_jobs SET status='download_failed',error=?,updated_at=? WHERE id=?",
+                           ('Codex 原图导入失败；仅可恢复本地导入，不会重新生图或切换服务', time.time(), job_id))
 
     def update(self, job_id, **changes):
         with self.storage._database() as db:
@@ -1015,6 +1109,9 @@ class VisualService:
         return self._attach_jobs(row, jobs, db)
 
     def bind_hook_delivery(self, message, decision_id, db):
+        db.execute("""UPDATE visual_jobs SET delivery_message_id=? WHERE protocol='codex_native'
+            AND purpose='hook' AND conversation=? AND hook_decision_id=? AND delivery_message_id IS NULL""",
+                   (message['id'], message['conversation_id'], decision_id))
         ids = set(re.findall(r"^\s*\[\[image:([a-f0-9]{32})\]\]\s*$", WORK.sub("", message["text"]), re.M))
         for job_id in ids:
             if not db.execute("""UPDATE visual_jobs SET delivery_message_id=? WHERE id=? AND purpose='hook'

@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="14315728748061966649">
+  <meta name="sienna-frontend" content="17443326364156411572">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=14315728748061966649">
+  <link rel="manifest" href="manifest.webmanifest?v=17443326364156411572">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=14315728748061966649">
-  <script src="workroom-navigation.js?v=14315728748061966649"></script>
-  <link rel="stylesheet" href="app.css?v=14315728748061966649">
+  <link rel="stylesheet" href="workroom-navigation.css?v=17443326364156411572">
+  <script src="workroom-navigation.js?v=17443326364156411572"></script>
+  <link rel="stylesheet" href="app.css?v=17443326364156411572">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -228,7 +228,15 @@
         </section>
         <section class="settings-section hidden" data-settings-category="imagen" id="imagenSettings">
           <h2>图像生成</h2>
-          <p class="muted">选择默认服务，生成与修图使用独立的图像 API。</p>
+          <form id="imagenRouteForm" class="model-settings">
+            <label>模型渠道<select id="imagenChannel"><option value="codex">Codex</option><option value="openai_compatible">OpenAI Compatible</option><option value="anthropic_compatible">Anthropic Compatible</option><option value="claude_code_cli">Claude CLI</option></select></label>
+            <label>生图方式<select id="imagenRoute"><option value="">保持原有行为（未配置）</option><option value="native">渠道原生生图</option><option value="external">外接生图服务</option></select></label>
+            <p id="imagenRouteHint" class="muted"></p>
+            <button class="primary-button" type="submit">保存生图方式</button>
+            <p id="imagenRouteStatus" role="status" class="muted"></p>
+          </form>
+          <h3>外接生图服务</h3>
+          <p class="muted">保留独立图像 API 配置，供选择外接生图服务的渠道使用。生图失败时不会自动切换方式。</p>
           <select id="imagenProfiles" aria-label="服务配置"></select>
           <div class="capability-actions"><button id="imagenUse" class="secondary-button hidden" type="button">设为默认</button><button id="imagenDisable" class="secondary-button hidden" type="button">停用</button><button id="imagenDelete" class="secondary-button hidden" type="button">删除</button></div>
           <form id="imagenForm" class="model-settings">
@@ -1151,8 +1159,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=14315728748061966649" defer></script>
-  <script src="caramel-home.js?v=14315728748061966649" defer></script>
-  <script type="module" src="app.js?v=14315728748061966649"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=17443326364156411572" defer></script>
+  <script src="caramel-home.js?v=17443326364156411572" defer></script>
+  <script type="module" src="app.js?v=17443326364156411572"></script>
 </body>
 </html>

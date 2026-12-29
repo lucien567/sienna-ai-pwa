@@ -943,6 +943,12 @@ class ReplyCoordinator:
                     resolved = None
                 visual_status = "本轮视觉能力：生图" + ("可用" if resolved else "未配置") + "，修图" + (
                     "可用" if resolved and resolved["edit_url"] and reference_limit(resolved) else "未配置")
+                from server.image_routes import resolve_image_route
+                image_route = resolve_image_route(self.storage, provider_id)
+                if image_route.mode == "native":
+                    visual_status = "本轮视觉能力：" + image_route.description + " 外接生图入口已关闭。"
+                elif image_route.mode == "external":
+                    visual_status += "；已选择外接生图服务，不自动切换为渠道原生生图"
                 if provider_id == "claude_code_cli":
                     visual_status = "本轮可输出 SVG/HTML 作品；CLI 无生图及按需读取工具"
                 if provider_id != "claude_code_cli":
