@@ -477,16 +477,21 @@ class ReplyCoordinator:
         conversation = self.storage.get_conversation(conversation_id)
         if conversation is None:
             raise ReplyError(404, "conversation not found")
-        try:
-            attachment_refs = json.loads(str(source.get("attachments") or "[]"))
-        except json.JSONDecodeError:
-            attachment_refs = []
-        resolved = self.attachments.resolve(attachment_refs if isinstance(attachment_refs, list) else [])
         agent_id = str(conversation["agent_id"])
         provider_id = str(conversation["provider_id"])
         turn = public_message(source)["meta"].get("presentation", {})
         if turn.get("turn_index"):
             source = self.storage.project_turns(self.storage.turn_rows(conversation_id, turn["turn_id"]))[-1]
+        try:
+            attachment_refs = json.loads(str(source.get("attachments") or "[]"))
+        except json.JSONDecodeError:
+            attachment_refs = []
+        resolved = self.attachments.resolve(attachment_refs if isinstance(attachment_refs, list) else [])
+        if any(item.get("kind") == "image" for item in resolved):
+            try:
+                self.executor.ensure_vision(provider_id)
+            except ProviderError as error:
+                raise ReplyError(400, str(error)) from error
         retrying = self.storage.update_reply(
             assistant_message_id,
             "Lucien 正在重新尝试…",

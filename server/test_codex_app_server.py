@@ -361,7 +361,7 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         messages = _happy_messages()
         messages.insert(
             3,
-            {"method": "error", "params": {"error": {"message": "Reconnecting... 2/5"}}},
+            {"method": "error", "params": {"error": {"message": "Stream interrupted"}, "willRetry": True}},
         )
         process = _FakeProcess(messages)
 

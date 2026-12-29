@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "2635688473414120535";
-import { createSummaryUi } from "./summary-ui.js?v=2635688473414120535";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2635688473414120535";
-import { renderMarkdown } from "./markdown.js?v=2635688473414120535";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2635688473414120535";
-import { createReadingRoom } from "./reading.js?v=2635688473414120535";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2635688473414120535";
-import { createVoiceSettings } from "./voice-settings.js?v=2635688473414120535";
-import { installSelectSheet } from "./select-sheet.js?v=2635688473414120535";
+const FRONTEND_BUILD = "2360714920568634837";
+import { createSummaryUi } from "./summary-ui.js?v=2360714920568634837";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2360714920568634837";
+import { renderMarkdown } from "./markdown.js?v=2360714920568634837";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2360714920568634837";
+import { createReadingRoom } from "./reading.js?v=2360714920568634837";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2360714920568634837";
+import { createVoiceSettings } from "./voice-settings.js?v=2360714920568634837";
+import { installSelectSheet } from "./select-sheet.js?v=2360714920568634837";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2635688473414120535";
+import { createMindUI } from "./mind-ui.js?v=2360714920568634837";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7310,7 +7310,10 @@ async function retryReply(messageId, mode, button) {
     hideTypingIndicator();
     button.disabled = false;
     status.textContent = error.message === "conversation is busy" ? "正在处理" : "重试未开始";
-    showMemoryToast("重试未开始，请稍后再试", true, 2200);
+    const guidance = error.message === "current model is not configured for image input"
+      ? "当前模型未配置为支持图片输入，请先在设置中确认。"
+      : "重试未开始，请稍后再试";
+    showMemoryToast(guidance, true, 2200);
   }
 }
 

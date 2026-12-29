@@ -285,6 +285,17 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_failed_stream_does_not_emit_failure_text_as_reply(self):
+        async def fake_events(*_args, **_kwargs):
+            raise EOFError()
+            yield
+
+        with patch("server.codex_chat._codex_events", new=fake_events):
+            from server.codex_chat import stream_chat_events
+            events = [event async for event in stream_chat_events("prompt")]
+
+        self.assertEqual(events, [{"type": "done", "ok": False}])
+
     async def test_timeout_reaches_reply_coordinator_instead_of_becoming_generic_stream_failure(self):
         async def fake_events(*_args, **_kwargs):
             raise CodexTurnTimeout("no_progress")
