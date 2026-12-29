@@ -245,7 +245,9 @@ class ImageTestReference(BaseModel):
 
 
 class ImageTestRequest(BaseModel):
-    profile: ImageProfile
+    profile: ImageProfile | None = None
+    channel: Literal["codex", "openai_compatible", "anthropic_compatible", "claude_code_cli"] = "codex"
+    mode: Literal["", "native", "external"] = ""
     prompt: str = Field(min_length=1, max_length=4000)
     references: list[ImageTestReference] = Field(default_factory=list, max_length=16)
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -254,7 +256,7 @@ class ImageTestRequest(BaseModel):
 @app.post("/relay/app/imagen/config/test")
 async def test_image_generation(body: ImageTestRequest):
     try:
-        if not body.request_id:
+        if not body.request_id or not {"channel", "mode"} <= body.model_fields_set:
             raise ImageTestError("测试页面版本已更新，请刷新后再测试", status=409)
         if not body.prompt.strip():
             raise ImageTestError("请输入测试提示词", status=400)
@@ -266,6 +268,14 @@ async def test_image_generation(body: ImageTestRequest):
             raise ImageTestError("参考文件必须是图片", status=400)
         for index, reference in enumerate(references, 1):
             reference['reference'] = reference.get('name') or f'测试参考图 {index}'
+        if body.mode == "native":
+            if body.channel != "codex":
+                raise ImageTestError("当前模型渠道尚未接入原生生图测试；不会改用外接服务", status=400)
+            model = local_executor.chat_settings(codex_route()["model"])["resolved_model"]
+            result = await visual_service.test_native(body.prompt, model, body.request_id, references)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        if body.profile is None:
+            raise ImageTestError("请填写外接生图服务配置", status=400)
         return JSONResponse(await visual_service.test_generate(body.profile, body.prompt, body.request_id,
                                                               references=references),
                             headers={"Cache-Control": "no-store"})
