@@ -36,11 +36,13 @@ class Capability:
 
 
 # Order is intentional: it is also the order of the compact chat directory.
-from server.message_reply import REPLY_GUIDE
+from server.message_reply import POKE_GUIDE, REPLY_GUIDE
 
 CAPABILITIES = (
     Capability("message_reply", "回复消息", "在聊天和主动消息中回复本窗口原话。", "protocol",
                CHAT_CHANNELS, "<reply>", "气泡内原话与定位", REPLY_GUIDE),
+    Capability("poke", "戳一戳", "在本窗口单独互动或随文字附上动作。", "protocol",
+               CHAT_CHANNELS, "<home-actions> / send_message", "聊天记录中的动作", POKE_GUIDE),
     Capability("core_memory", "核心记忆", "读取、核对版本和修订长期稳定的核心认知。", "native",
                TOOL_CHANNELS, "SpaceContinuity 的核心记忆方法", "工具真实返回及记忆版本记录",
                "修改需要当前版本、原因及真实来源消息。普通记忆继续使用私密标签。", "memory:core", tuple(OPERATIONS)),
@@ -694,6 +696,11 @@ async def prepare_hook_text_actions(continuity, context, body, *, send):
             marker = "[[image:" + job["id"] + "]]"
             if marker not in markers:
                 markers.append(marker)
+    if send and any(isinstance(a, dict) and a.get("type") == "poke" for a in other):
+        before, _, tail = body.rpartition("<home-actions>")
+        block = "<home-actions>" + json.dumps(other, ensure_ascii=False) + "</home-actions>"
+        clean = before + block + tail.partition("</home-actions>")[2]
+        other = []
     if markers:
         clean = "\n\n".join(filter(None, (clean, *markers)))
     if other:

@@ -763,8 +763,9 @@ function appendChatPhoto(bubble, message, attachment, collectionStatus) {
 // Each reference belongs to one visual bubble. Keep the underlying turn intact.
 function replySegments(message) {
   const text = message.text || "";
-  const refs = message.meta?.presentation?.message_replies || [];
-  if (!refs.length) return visualSegments(text, chatBubbleStyle);
+  const { message_replies: refs = [], poke, poke_offset: pokeOffset } = message.meta?.presentation || {};
+  const positioned = poke && Number.isInteger(pokeOffset);
+  if (!refs.length && !positioned) return visualSegments(text, chatBubbleStyle);
   const parts = [];
   let start = 0, source = null;
   function add(end) {
@@ -774,11 +775,18 @@ function replySegments(message) {
     items[0].replySource = source;
     parts.push(...items);
   }
-  for (const ref of refs) {
+  const boundaries = positioned
+    ? [...refs, { offset: pokeOffset, poke }].sort((a, b) => a.offset - b.offset)
+    : refs;
+  for (const ref of boundaries) {
     const offset = ref.offset || 0;
     add(offset);
     start = offset;
-    source = ref;
+    if (ref.poke) {
+      parts.push({ type: "poke", text: poke });
+      start += poke.length;
+      source = null;
+    } else source = ref;
   }
   add(text.length);
   return parts;
@@ -925,9 +933,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const segments = message.meta?.presentation?.attachment_prompt ? [] : isBridge
+  const { poke, silent } = message.meta?.presentation || {};
+  const leadingPoke = poke && message.meta.presentation.poke_offset == null;
+  const prose = leadingPoke ? message.text.slice(poke.length).trimStart() : message.text;
+  const segments = message.meta?.presentation?.attachment_prompt || silent || (poke && !prose) ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : replySegments(message);
+    : replySegments(leadingPoke ? { ...message, text: prose } : message);
+  const pokeIndex = segments.findIndex(segment => segment.type === "poke");
+  if (pokeIndex >= 0) segments.splice(pokeIndex, 1);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -1139,7 +1152,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     extraBubble.append(button, player.root);
   }
   const previousPlayer = existingReadPlayer(message.id, message.text);
-  if (previousPlayer && speaker) {
+  if (previousPlayer && speaker && bubbles.length) {
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
@@ -1170,6 +1183,19 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
+  if (silent) {
+    group.className = "";
+    group.hidden = true;
+    group.replaceChildren();
+  } else if (poke) {
+    const line = document.createElement("div");
+    line.className = "poke-line";
+    line.textContent = poke;
+    group.classList.add("with-poke");
+    if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
+    else if (pokeIndex > 0) content.insertBefore(line, content.children[inside.length + pokeIndex] || null);
+    else group.insertBefore(line, group.firstElementChild);
   }
   if (message.from === "ai" && !isAutonomous && (!previous || livePreview)
       && !historyRendering && message.meta?.reply_status !== "retrying") hideTypingIndicator();

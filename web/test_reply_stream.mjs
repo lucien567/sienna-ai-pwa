@@ -26,6 +26,7 @@ class Element {
   }
   get textContent() { return this.children.length ? this.children.map(x => x.textContent).join("") : this._text; }
   set textContent(value) { this.replaceChildren(); this._text = String(value); }
+  get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   remove() {
     if (!this.parent) return;
@@ -517,4 +518,155 @@ test("web sources appear in the existing message toolbar only when real sources 
   });
   assert.equal(ui.context.messageNodes.get(12).querySelector(".message-tools").children
     .some(item => item.className.includes("web-sources-trigger")), false);
+});
+
+test("avatar double taps save successive default actions in their own conversation", async () => {
+  const {context, advance} = fixture();
+  const nav = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
+  const requests = [];
+  Object.assign(context, {
+    currentView: () => "chat", send: {disabled: false}, agentId: "codex", providerId: "codex",
+    crypto: {randomUUID: () => "tap" + requests.length},
+    chatDraft: () => context.draft, draft: {}, localStorage: { getItem: () => "抱了抱 Lucien" },
+    fetch: async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      return {ok: true, json: async () => ({messages: []})};
+    },
+  });
+  vm.runInContext(nav.slice(nav.indexOf("const pokeChoices"), nav.indexOf("function messageAvatar")), context);
+  const avatar = new Element();
+  avatar.isConnected = true;
+  context.bindPoke(avatar);
+  const tap = avatar.listeners.click;
+  await tap();
+  advance(400);
+  await tap();
+  assert.equal(requests.length, 0);
+  advance(150);
+  await tap();
+  await tap();
+  await tap();
+  advance(1800);
+  context.conversationId = "other";
+  await tap();
+  await tap();
+  assert.deepEqual(requests, [0, 1].map(i => ({poke: true, poke_action: "抱了抱 Lucien", turn_id: "tap" + i,
+    conversation_id: "main", agent_id: "codex", provider_id: "codex"})));
+  context.conversationId = "main";
+  let opened = 0;
+  context.openPokeSheet = () => opened++;
+  const down = () => avatar.listeners.pointerdown({button: 0, isPrimary: true, clientX: 5, clientY: 5});
+  down();
+  avatar.listeners.pointermove({clientX: 5, clientY: 26});
+  advance(550);
+  assert.equal(opened, 0);
+  down();
+  advance(550);
+  await tap();
+  assert.equal(opened, 1);
+  assert.equal(requests.length, 2);
+});
+
+test("only fresh on-screen pokes shake the chat, with separate prose", async () => {
+  const {context, messages, emit} = fixture();
+  const effects = [];
+  context.currentView = () => "chat";
+  context.document.visibilityState = "visible";
+  context.navigator = {vibrate: duration => effects.push(duration)};
+  messages.animate = (_, duration) => effects.push(duration);
+  const poke = "Lucien 戳了戳 Sienna";
+  const event = {from: "ai", kind: "reply", text: poke, id: 12,
+    meta: {conversation_id: "main", presentation: {poke}}};
+  context.fetch = async () => ({ok: true, json: async () => ({messages: [event]})});
+  await context.history();
+  emit("message", event);
+  assert.deepEqual(effects, []);
+  assert.equal(context.messageNodes.get(12).textContent, poke);
+  emit("message", {...event, id: 13, text: poke + "\n\n早呀"});
+  const row = context.messageNodes.get(13);
+  assert.equal(row.querySelector(".poke-line").textContent, poke);
+  assert.equal(row.querySelector(".message").textContent, "早呀");
+  context.document.visibilityState = "hidden";
+  emit("message", {...event, id: 14});
+  assert.deepEqual(effects, [500, 35]);
+  emit("message", {...event, id: 15, text: "", meta: {conversation_id: "main", presentation: {silent: true}}});
+  assert.equal(context.messageNodes.get(15).hidden, true);
+});
+
+test("poke stays at its original boundary in live replies and history", async () => {
+  const poke = "Lucien 戳了戳 Sienna";
+  for (const [left, right] of [["", ""], ["", "早"], ["早🌱", "醒了吗"], ["早", ""]]) {
+    const {context, emit, delta} = fixture();
+    context.currentView = () => "chat";
+    const parts = [left, poke, right].filter(Boolean);
+    const event = {id: replyMessageId, from: "ai", kind: "reply", text: parts.join("\n\n"),
+      meta: {conversation_id: "main", reply_to_message_id: sourceMessageId,
+        presentation: {poke, poke_offset: left ? left.length + 2 : 0}}};
+    if (left) delta(1, left);
+    emit("message", event);
+    function check() {
+      const row = context.messageNodes.get(replyMessageId);
+      const visible = [];
+      function visit(node) {
+        if (node.classList.contains("poke-line") || node.classList.contains("message")) visible.push(node.textContent.trim());
+        else node.children.forEach(visit);
+      }
+      visit(row);
+      assert.deepEqual(visible, parts);
+    }
+    check();
+    context.fetch = async () => ({ok: true, json: async () => ({messages: [event]})});
+    await context.history();
+    check();
+  }
+});
+
+test("empty composer submits saved interactions only in the active window", async () => {
+  const {context, handlers, requestStarted, requestBody, failRequest} = composerFixture();
+  const submit = () => handlers.submit({preventDefault() {}});
+  await submit();
+  assert.equal(requestBody(), undefined);
+  const meta = {conversation_id: "other", presentation: {poke_pending: true}};
+  context.messageCache.set(2, {message: {id: 2, meta}});
+  await submit();
+  assert.equal(requestBody(), undefined);
+  meta.conversation_id = "main";
+  const sending = submit();
+  await requestStarted;
+  assert.equal(requestBody().text, "");
+  assert.equal(requestBody().poke, undefined);
+  failRequest(new Error("offline"));
+  await sending;
+  assert.equal(meta.presentation.poke_pending, true);
+});
+
+test("interaction sheet previews quick and custom actions and persists a confirmed default", async () => {
+  const { context } = fixture();
+  const nav = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
+  const dialog = new Element(), form = new Element(), choices = new Element(), preview = new Element();
+  const field = { setCustomValidity(error) { this.error = error; } };
+  form.elements = { phrase: field, remember: { checked: false } };
+  const confirm = new Element();
+  form.querySelector = key => ({ ".poke-choices": choices, output: preview, "button[type=submit]": confirm })[key];
+  dialog.querySelector = key => key === "form" ? form : new Element();
+  context.document.createElement = tag => tag === "dialog" ? dialog : new Element(tag);
+  const defaults = new Map();
+  context.localStorage = {getItem: key => defaults.get(key), setItem: (key, value) => defaults.set(key, value)};
+  vm.runInContext(nav.slice(nav.indexOf("const pokeChoices"), nav.indexOf("function messageAvatar")), context);
+  const saved = [];
+  context.savePoke = async (_, id, action) => { saved.push([id, action]); return true; };
+  context.openPokeSheet(new Element(), "main");
+  assert.match(dialog.innerHTML, /确认互动/);
+  assert.equal(choices.children.length, 6);
+  choices.children[1].onclick();
+  assert.equal(preview.textContent, "Sienna 捏了捏 Lucien 的脸");
+  field.value = "靠在 Lucien 肩上";
+  field.oninput();
+  assert.equal(preview.textContent, "Sienna 靠在 Lucien 肩上");
+  assert.equal(field.error, "");
+  assert.equal(saved.length, 0);
+  form.elements.remember.checked = true;
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(saved, [["main", field.value]]);
+  assert.equal(context.defaultPoke(), field.value);
 });

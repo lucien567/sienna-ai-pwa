@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "14913652645824050203";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=14913652645824050203";
-import { createSummaryUi } from "./summary-ui.js?v=14913652645824050203";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14913652645824050203";
-import { renderMarkdown } from "./markdown.js?v=14913652645824050203";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14913652645824050203";
-import { createReadingRoom } from "./reading.js?v=14913652645824050203";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14913652645824050203";
-import { createVoiceSettings } from "./voice-settings.js?v=14913652645824050203";
-import { installSelectSheet } from "./select-sheet.js?v=14913652645824050203";
+const FRONTEND_BUILD = "12346504008917383277";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=12346504008917383277";
+import { createSummaryUi } from "./summary-ui.js?v=12346504008917383277";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12346504008917383277";
+import { renderMarkdown } from "./markdown.js?v=12346504008917383277";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=12346504008917383277";
+import { createReadingRoom } from "./reading.js?v=12346504008917383277";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12346504008917383277";
+import { createVoiceSettings } from "./voice-settings.js?v=12346504008917383277";
+import { installSelectSheet } from "./select-sheet.js?v=12346504008917383277";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -295,6 +295,145 @@ function refreshAvatarImages() {
   document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
 }
 
+const pokeChoices = [
+  ["戳一戳", "戳了戳 Lucien"], ["捏脸", "捏了捏 Lucien 的脸"],
+  ["抱抱", "抱了抱 Lucien"], ["亲亲", "亲了亲 Lucien"],
+  ["踹一脚", "踹了 Lucien 一脚"], ["揉脑袋", "揉了揉 Lucien 的脑袋"],
+];
+const pokeDefaultKey = "sienna.defaultPoke";
+function defaultPoke() {
+  return localStorage.getItem(pokeDefaultKey) || pokeChoices[0][1];
+}
+
+function savePoke(avatar, id, action) {
+  if (id !== conversationId || currentView() !== "chat" || send.disabled) return;
+  const state = chatDraft(id);
+  const payload = { poke: true, poke_action: action, turn_id: crypto.randomUUID(),
+    conversation_id: id, agent_id: agentId, provider_id: providerId };
+  avatar.animate?.({ transform: ["rotate(0)", "rotate(-9deg)", "rotate(7deg)", "rotate(-4deg)", "rotate(0)"] }, 320);
+  // Serialize rapid taps in this window. Sending the draft waits for the last write.
+  const write = Promise.resolve(state.pokeSave).then(async () => {
+    const response = await fetch(`${API}/app/send`, {
+      method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "互动保存失败");
+    if (id === conversationId) {
+      for (const message of result.messages || []) {
+        if (!messageNodes.has(message.id)) render(message);
+      }
+    }
+    return true;
+  }).catch(error => {
+    if (id === conversationId) showMemoryToast(error.message, true);
+    return false;
+  }).finally(() => {
+    if (state.pokeSave === write) delete state.pokeSave;
+  });
+  state.pokeSave = write;
+  return write;
+}
+
+function openPokeSheet(avatar, id) {
+  if (document.querySelector("#pokeSheet")) return;
+  const dialog = document.createElement("dialog");
+  dialog.id = "pokeSheet";
+  dialog.className = "model-sheet";
+  dialog.setAttribute("aria-labelledby", "pokeTitle");
+  dialog.innerHTML = `
+    <div class="sheet-handle-zone" data-cp="none"><span class="sheet-handle" aria-hidden="true"></span></div>
+    <div class="model-sheet-head"><h2 id="pokeTitle">和 Lucien 互动</h2><button type="button" aria-label="关闭">×</button></div>
+    <form class="model-sheet-scroll">
+      <div class="poke-choices"></div>
+      <label>自定义动作<input name="phrase" maxlength="40" autocomplete="off" placeholder="写一句动作，接在 Sienna 后面"></label>
+      <output class="poke-line" aria-live="polite"></output>
+      <label class="pill-switch-row"><input type="checkbox" name="remember" class="pill-switch" role="switch"><span>设为默认动作</span></label>
+      <button class="primary-button" type="submit">确认互动</button>
+    </form>`;
+  const form = dialog.querySelector("form");
+  const field = form.elements.phrase;
+  const choices = form.querySelector(".poke-choices");
+  const confirm = form.querySelector("button[type=submit]");
+  function preview() {
+    const action = field.value.trim();
+    field.setCustomValidity(action && !/^[\p{L}\p{N}_ ，。！？、…～‘’“”]+$/u.test(action) ? "请使用单行文字和常用中文标点，不含表情" : "");
+    form.querySelector("output").textContent = action ? "Sienna " + action : "";
+    confirm.disabled = !action;
+    pokeChoices.forEach(([, phrase], i) => {
+      choices.children[i].setAttribute("aria-pressed", String(phrase === action));
+    });
+  }
+  for (const [name, phrase] of pokeChoices) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    button.onclick = () => { field.value = phrase; preview(); };
+    choices.append(button);
+  }
+  field.value = defaultPoke();
+  field.oninput = preview;
+  preview();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (confirm.disabled || id !== conversationId) return;
+    const action = field.value.trim();
+    const remember = form.elements.remember.checked;
+    if (form.dataset.saving) return;
+    form.dataset.saving = "true";
+    confirm.disabled = true;
+    if (await savePoke(avatar, id, action)) {
+      if (remember) localStorage.setItem(pokeDefaultKey, action);
+      closeSurfaceDialog(dialog);
+    } else {
+      delete form.dataset.saving;
+      preview();
+    }
+  };
+  dialog.querySelector(".model-sheet-head button").onclick = () => closeSurfaceDialog(dialog);
+  dialog.onclick = event => { if (event.target === dialog) closeSurfaceDialog(dialog); };
+  dialog.oncancel = event => { event.preventDefault(); closeSurfaceDialog(dialog); };
+  dialog.onclose = () => { resetSurfaceDialog(dialog); dialog.remove(); };
+  document.body.append(dialog);
+  bindSheetDrag(dialog, dialog.querySelector(".sheet-handle-zone"));
+  showSurfaceDialog(dialog, avatar);
+}
+
+function bindPoke(avatar) {
+  const id = conversationId;
+  let firstTap = -Infinity, timer, startX, startY, held = false;
+  const ready = () => avatar.isConnected && id === conversationId && currentView() === "chat" && !send.disabled;
+  const stop = () => clearTimeout(timer);
+  avatar.addEventListener("pointerdown", event => {
+    if (!ready() || event.button !== 0 || !event.isPrimary) return;
+    stop();
+    held = false;
+    startX = event.clientX;
+    startY = event.clientY;
+    timer = setTimeout(() => {
+      if (!ready()) return;
+      held = true;
+      firstTap = -Infinity;
+      openPokeSheet(avatar, id);
+    }, 500);
+  });
+  avatar.addEventListener("pointermove", event => {
+    if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) stop();
+  });
+  for (const type of ["pointerup", "pointerleave", "pointercancel"]) avatar.addEventListener(type, stop);
+  avatar.addEventListener("contextmenu", event => event.preventDefault());
+  avatar.addEventListener("click", () => {
+    if (!ready() || held) return;
+    const now = performance.now();
+    if (now - firstTap > 350) {
+      firstTap = now;
+      return;
+    }
+    firstTap = -Infinity;
+    return savePoke(avatar, id, defaultPoke());
+  });
+}
+
 function messageAvatar(owner) {
   const avatar = document.createElement("span");
   avatar.className = "message-avatar";
@@ -307,6 +446,7 @@ function messageAvatar(owner) {
   image.alt = "";
   avatar.append(fallback, image);
   syncAvatarElement(avatar);
+  if (owner === "lucien") bindPoke(avatar);
   return avatar;
 }
 
@@ -580,7 +720,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=14913652645824050203";
+import { createMindUI } from "./mind-ui.js?v=12346504008917383277";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7750,8 +7890,9 @@ function appendChatPhoto(bubble, message, attachment, collectionStatus) {
 // Each reference belongs to one visual bubble. Keep the underlying turn intact.
 function replySegments(message) {
   const text = message.text || "";
-  const refs = message.meta?.presentation?.message_replies || [];
-  if (!refs.length) return visualSegments(text, chatBubbleStyle);
+  const { message_replies: refs = [], poke, poke_offset: pokeOffset } = message.meta?.presentation || {};
+  const positioned = poke && Number.isInteger(pokeOffset);
+  if (!refs.length && !positioned) return visualSegments(text, chatBubbleStyle);
   const parts = [];
   let start = 0, source = null;
   function add(end) {
@@ -7761,11 +7902,18 @@ function replySegments(message) {
     items[0].replySource = source;
     parts.push(...items);
   }
-  for (const ref of refs) {
+  const boundaries = positioned
+    ? [...refs, { offset: pokeOffset, poke }].sort((a, b) => a.offset - b.offset)
+    : refs;
+  for (const ref of boundaries) {
     const offset = ref.offset || 0;
     add(offset);
     start = offset;
-    source = ref;
+    if (ref.poke) {
+      parts.push({ type: "poke", text: poke });
+      start += poke.length;
+      source = null;
+    } else source = ref;
   }
   add(text.length);
   return parts;
@@ -7912,9 +8060,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const segments = message.meta?.presentation?.attachment_prompt ? [] : isBridge
+  const { poke, silent } = message.meta?.presentation || {};
+  const leadingPoke = poke && message.meta.presentation.poke_offset == null;
+  const prose = leadingPoke ? message.text.slice(poke.length).trimStart() : message.text;
+  const segments = message.meta?.presentation?.attachment_prompt || silent || (poke && !prose) ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : replySegments(message);
+    : replySegments(leadingPoke ? { ...message, text: prose } : message);
+  const pokeIndex = segments.findIndex(segment => segment.type === "poke");
+  if (pokeIndex >= 0) segments.splice(pokeIndex, 1);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -8126,7 +8279,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     extraBubble.append(button, player.root);
   }
   const previousPlayer = existingReadPlayer(message.id, message.text);
-  if (previousPlayer && speaker) {
+  if (previousPlayer && speaker && bubbles.length) {
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
@@ -8157,6 +8310,19 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
+  if (silent) {
+    group.className = "";
+    group.hidden = true;
+    group.replaceChildren();
+  } else if (poke) {
+    const line = document.createElement("div");
+    line.className = "poke-line";
+    line.textContent = poke;
+    group.classList.add("with-poke");
+    if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
+    else if (pokeIndex > 0) content.insertBefore(line, content.children[inside.length + pokeIndex] || null);
+    else group.insertBefore(line, group.firstElementChild);
   }
   if (message.from === "ai" && !isAutonomous && (!previous || livePreview)
       && !historyRendering && message.meta?.reply_status !== "retrying") hideTypingIndicator();
@@ -8307,7 +8473,13 @@ function connectStream() {
   stream.onmessage = event => {
     if (!current()) return;
     const message = JSON.parse(event.data);
+    const incomingPoke = message.from === "ai" && message.meta?.presentation?.poke
+      && message.meta.conversation_id === conversationId && message.id != null && !messageCache.has(message.id);
     render(message);
+    if (incomingPoke && currentView() === "chat" && document.visibilityState === "visible") {
+      messages.animate?.({ transform: [0, -4, 4, -3, 3, -1, 1, 0].map(x => `translateX(${x}px)`) }, 500);
+      navigator.vibrate?.(35);
+    }
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
   };
   stream.addEventListener("visual_job", event => {
@@ -9749,7 +9921,10 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   const text = draft.trim();
   const id = conversationId;
   const state = chatDraft(id);
-  if (!text && !selectedFiles.length && !(editingMessage ? editingMessage.groupBubbles?.length || editingMessage.attachmentPrompt : state.bubbles.length)) return;
+  const pending = !editingMessage && (state.pokeSave || [...messageCache.values()].some(({message}) =>
+    message.meta?.conversation_id === id && message.meta.presentation?.poke_pending &&
+    !waitingTurns.some(turn => turn.poke_ids?.includes(message.id))));
+  if (!text && !selectedFiles.length && !pending && !(editingMessage ? editingMessage.groupBubbles?.length || editingMessage.attachmentPrompt : state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {
@@ -9793,6 +9968,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   showTypingIndicator();
   let phase = filesToSend.length ? "upload" : "send";
   try {
+    if (state.pokeSave && !await state.pokeSave) throw new Error("互动未保存，请检查聊天记录");
     await ensureSelectedProviderVision(filesToSend);
     if (filesToSend.length && id === conversationId) {
       uploadFeedback = showUploadFeedback(text, filesToSend);
@@ -9827,7 +10003,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     if (id !== conversationId) return;
     if (!result.queued) {
       for (const message of result.messages || []) {
-        if (!messageNodes.has(message.id)) render(message);
+        if (!messageNodes.has(message.id) || message.meta?.presentation?.poke_turn) render(message);
       }
     } else if (stream?.readyState !== 1) connectStream();
     selectedFiles = [];
@@ -9839,7 +10015,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
     const savedByStream = id === conversationId && (waitingTurns.some(turn => turn.turn_id === turnId)
-      || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId));
+      || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId || message.meta?.presentation?.poke_turn === turnId));
     const currentText = id === conversationId ? input.value : state.text;
     const restoreAsBubble = !savedByStream && text && (state.bubbleEdit || state.reply || (reply && currentText));
     if (restoreAsBubble) bubbles.push({ text, reply });

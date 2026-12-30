@@ -122,7 +122,13 @@ function connectStream() {
   stream.onmessage = event => {
     if (!current()) return;
     const message = JSON.parse(event.data);
+    const incomingPoke = message.from === "ai" && message.meta?.presentation?.poke
+      && message.meta.conversation_id === conversationId && message.id != null && !messageCache.has(message.id);
     render(message);
+    if (incomingPoke && currentView() === "chat" && document.visibilityState === "visible") {
+      messages.animate?.({ transform: [0, -4, 4, -3, 3, -1, 1, 0].map(x => `translateX(${x}px)`) }, 500);
+      navigator.vibrate?.(35);
+    }
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
   };
   stream.addEventListener("visual_job", event => {

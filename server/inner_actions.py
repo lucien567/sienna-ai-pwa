@@ -14,7 +14,7 @@ from server.drives import DriveEngine, active_drives, complete_action, config_fr
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
 from server.chat_sources import merge_sources
-from server.message_reply import REPLY_GUIDE, attach_replies
+from server.message_reply import POKE_GUIDE, REPLY_GUIDE, attach_poke, attach_replies, mark_poke
 
 LOG=logging.getLogger(__name__)
 CAPABILITIES = {
@@ -941,7 +941,7 @@ HOOK_EXTERNAL_IMAGE_RULES = (
     "需要根据图片或任务结果继续判断时正常使用工具。"
 )
 
-HOOK_DECISION_RULES = REPLY_GUIDE + (
+HOOK_DECISION_RULES = REPLY_GUIDE + "主动消息 send_message 的 body：" + POKE_GUIDE + (
     "这是一次自主行动判断，资料仅供参考。"
     "automatic 为 true 时可选择所列能力，为 false 时只可执行 intent 指定的能力。"
     "capabilities 为当前可执行能力，schedule_capabilities 为可安排的能力；capability_status 展示全部能力和状态原因。"
@@ -1356,9 +1356,17 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
             from server.memory_tags import strip_memory_tags
             body = strip_memory_tags(body).strip()
             presentation = {}
+            from server.space_context import split_reply_actions
+            _, requested = split_reply_actions(body)
+            poke = None
+            if not row["conversation_id"].startswith("reading-"):
+                body, poke = mark_poke(body, requested)
             if present_reply:
                 body, presentation = present_reply(body, row["conversation_id"])
+            else:
+                body, _ = split_reply_actions(body)
             body = attach_replies(db, row["conversation_id"], body, presentation)
+            body = attach_poke(body, presentation, poke)
             if sources:
                 presentation["sources"] = sources
             if not body:

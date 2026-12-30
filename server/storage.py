@@ -2464,19 +2464,42 @@ class ChatStorage:
             db.execute("DELETE FROM codex_chat_threads WHERE conversation_id=? AND home=? AND thread_id=?",
                        (conversation_id, home, thread_id))
 
-    def turn_rows(self, conversation_id, turn_id):
+    def pending_pokes(self, conversation_id):
+        with self._database() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT id,text FROM messages WHERE conversation_id=? AND role='user'
+                AND sender_id='sienna' AND json_extract(presentation,'$.poke_pending')=1 ORDER BY id
+            """, (conversation_id,))]
+
+    def turn_rows(self, conversation_id, turn_id, *, include_pokes=False):
         with self._database() as db:
             return [dict(row) for row in db.execute("""
                 SELECT * FROM messages WHERE conversation_id=? AND role='user'
-                AND json_extract(presentation, '$.turn_id')=? ORDER BY id
-            """, (conversation_id, turn_id))]
+                AND (json_extract(presentation, '$.turn_id')=?
+                     OR (? AND json_extract(presentation, '$.poke_turn')=?)) ORDER BY id
+            """, (conversation_id, turn_id, include_pokes, turn_id))]
 
     def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0, *,
-                       reply_target=None, reply_excerpt="", attachment_prompt=False, bubble_replies=None):
+                       reply_target=None, reply_excerpt="", attachment_prompt=False, bubble_replies=None, poke_ids=()):
         from server.message_reply import source_snapshot
 
         rows = []
         with self._database() as db:
+            # Consume the exact snapshot reserved by this send, atomically with its text.
+            if poke_ids:
+                # Replies may have arrived after a tap but before the send.
+                # Keep the event's own id and timestamp, and anchor its model turn at send time.
+                db.execute("BEGIN IMMEDIATE")
+                after = db.execute("SELECT max(id) FROM messages WHERE conversation_id=?", (conversation_id,)).fetchone()[0]
+                rows = sorted((dict(row) for row in db.execute("""
+                    UPDATE messages SET presentation=json_set(json_remove(presentation,'$.poke_pending'),
+                                                              '$.poke_turn',?, '$.poke_after',?)
+                    WHERE conversation_id=? AND sender_id='sienna' AND role='user'
+                    AND id IN (SELECT value FROM json_each(?)) AND json_extract(presentation,'$.poke_pending')=1
+                    RETURNING *
+                """, (turn_id, after, conversation_id, json.dumps(poke_ids)))), key=lambda row: row["id"])
+                if len(rows) != len(poke_ids):
+                    raise ValueError("互动已处理或不存在")
             requests = bubble_replies if bubble_replies is not None else [
                 (None, "") for _ in texts
             ]
@@ -2487,6 +2510,8 @@ class ChatStorage:
             for index, text in enumerate(texts):
                 last = index == len(texts) - 1
                 presentation = {"turn_id": turn_id, "turn_index": offset + index}
+                if last and poke_ids:
+                    presentation["has_pokes"] = True
                 if last and attachment_prompt:
                     presentation["attachment_prompt"] = True
                 if source := sources[index]:
@@ -2499,19 +2524,36 @@ class ChatStorage:
         return rows
 
     @staticmethod
-    def project_turns(rows):
+    def project_turns(rows, *, through=None, current_id=None):
+        # Display order never changes. Only the model projection groups interactions
+        # with the send that consumed them, including sends queued behind a reply.
+        anchors = {}
+        visible = []
+        for row in rows:
+            raw = row["presentation"] if "presentation" in row.keys() else ""
+            if raw and '"poke_' in raw:
+                data = json.loads(raw)
+                if through is not None and row["id"] != current_id and (
+                        data.get("poke_pending") or data.get("poke_after", 0) > through):
+                    continue
+                if "poke_after" in data:
+                    anchors[row["id"]] = data["poke_after"]
+            visible.append(row)
+        if anchors:
+            visible.sort(key=lambda row: (anchors.get(row["id"], row["id"]), row["id"] in anchors))
+
         def ranged_replies(data, start, length):
             return [ref if "end_offset" in ref else {**ref, "offset": start, "end_offset": start + length}
                     for ref in data.get("message_replies", [])]
 
         result = []
         previous = None
-        for raw in rows:
+        for raw in visible:
             row = dict(raw)
             turn = None
             if row["role"] == "user" and '"turn_id"' in str(row.get("presentation")):
                 presentation = json.loads(row["presentation"])
-                turn = presentation.get("turn_id")
+                turn = presentation.get("poke_turn") or presentation.get("turn_id")
             if turn and turn == previous:
                 prior = result.pop()
                 prior_presentation = json.loads(prior["presentation"])
@@ -3450,15 +3492,18 @@ class ChatStorage:
     ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
         self.initialize()
         with self._database() as db:
+            current_id = through_message_id
             if through_message_id is not None:
                 current = db.execute(
-                    "SELECT role FROM messages WHERE conversation_id = ? AND id = ?",
+                    "SELECT role,presentation FROM messages WHERE conversation_id = ? AND id = ?",
                     (conversation_id, through_message_id),
                 ).fetchone()
                 if current is None:
                     raise LookupError("current message not found in conversation")
                 if current["role"] != "user":
                     raise ValueError("current message must be user-authored")
+                if '"poke_after"' in current["presentation"]:
+                    through_message_id = json.loads(current["presentation"])["poke_after"]
             rows = db.execute(
                 """
                 SELECT messages.*,
@@ -3490,7 +3535,7 @@ class ChatStorage:
                     state = parsed
             except (TypeError, json.JSONDecodeError):
                 pass
-        return self.project_turns(rows), state
+        return self.project_turns(rows, through=None if include_following else through_message_id, current_id=current_id), state
 
     def save_context_state(self, conversation_id: str, state: dict[str, object]) -> None:
         self.initialize()

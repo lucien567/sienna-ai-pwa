@@ -193,7 +193,10 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   const text = draft.trim();
   const id = conversationId;
   const state = chatDraft(id);
-  if (!text && !selectedFiles.length && !(editingMessage ? editingMessage.groupBubbles?.length || editingMessage.attachmentPrompt : state.bubbles.length)) return;
+  const pending = !editingMessage && (state.pokeSave || [...messageCache.values()].some(({message}) =>
+    message.meta?.conversation_id === id && message.meta.presentation?.poke_pending &&
+    !waitingTurns.some(turn => turn.poke_ids?.includes(message.id))));
+  if (!text && !selectedFiles.length && !pending && !(editingMessage ? editingMessage.groupBubbles?.length || editingMessage.attachmentPrompt : state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {
@@ -237,6 +240,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   showTypingIndicator();
   let phase = filesToSend.length ? "upload" : "send";
   try {
+    if (state.pokeSave && !await state.pokeSave) throw new Error("互动未保存，请检查聊天记录");
     await ensureSelectedProviderVision(filesToSend);
     if (filesToSend.length && id === conversationId) {
       uploadFeedback = showUploadFeedback(text, filesToSend);
@@ -271,7 +275,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     if (id !== conversationId) return;
     if (!result.queued) {
       for (const message of result.messages || []) {
-        if (!messageNodes.has(message.id)) render(message);
+        if (!messageNodes.has(message.id) || message.meta?.presentation?.poke_turn) render(message);
       }
     } else if (stream?.readyState !== 1) connectStream();
     selectedFiles = [];
@@ -283,7 +287,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
     const savedByStream = id === conversationId && (waitingTurns.some(turn => turn.turn_id === turnId)
-      || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId));
+      || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId || message.meta?.presentation?.poke_turn === turnId));
     const currentText = id === conversationId ? input.value : state.text;
     const restoreAsBubble = !savedByStream && text && (state.bubbleEdit || state.reply || (reply && currentText));
     if (restoreAsBubble) bubbles.push({ text, reply });

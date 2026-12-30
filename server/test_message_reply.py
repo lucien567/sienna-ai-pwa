@@ -34,3 +34,16 @@ class MessageReplyTest(unittest.TestCase):
             self.assertFalse(data)
             self.assertEqual(attach_replies(db, "main", raw, data), visible)
             self.assertEqual(data["message_replies"][0]["offset"], 5)
+
+    def test_poke_follows_protocol_position(self):
+        from server.message_reply import mark_poke, attach_poke
+        from server.space_context import SpaceContinuity, split_reply_actions
+        block = '<home-actions>[{"type":"poke"}]</home-actions>'
+        label = "Lucien 戳了戳 Sienna"
+        for left, right in [("", ""), ("", "早"), ("早🌱", "醒了吗"), ("早", "")]:
+            raw = left + block + right
+            marked, poke = mark_poke(raw, split_reply_actions(raw)[1])
+            prose, data = SpaceContinuity(self.store, None).present_reply(marked)
+            result = attach_poke(prose, data, poke)
+            self.assertEqual(result, "\n\n".join(filter(None, (left, label, right))))
+            self.assertEqual(data["poke_offset"], len(left.encode("utf-16-le")) // 2 + (2 if left else 0))

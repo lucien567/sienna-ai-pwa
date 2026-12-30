@@ -151,6 +151,145 @@ function refreshAvatarImages() {
   document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
 }
 
+const pokeChoices = [
+  ["戳一戳", "戳了戳 Lucien"], ["捏脸", "捏了捏 Lucien 的脸"],
+  ["抱抱", "抱了抱 Lucien"], ["亲亲", "亲了亲 Lucien"],
+  ["踹一脚", "踹了 Lucien 一脚"], ["揉脑袋", "揉了揉 Lucien 的脑袋"],
+];
+const pokeDefaultKey = "sienna.defaultPoke";
+function defaultPoke() {
+  return localStorage.getItem(pokeDefaultKey) || pokeChoices[0][1];
+}
+
+function savePoke(avatar, id, action) {
+  if (id !== conversationId || currentView() !== "chat" || send.disabled) return;
+  const state = chatDraft(id);
+  const payload = { poke: true, poke_action: action, turn_id: crypto.randomUUID(),
+    conversation_id: id, agent_id: agentId, provider_id: providerId };
+  avatar.animate?.({ transform: ["rotate(0)", "rotate(-9deg)", "rotate(7deg)", "rotate(-4deg)", "rotate(0)"] }, 320);
+  // Serialize rapid taps in this window. Sending the draft waits for the last write.
+  const write = Promise.resolve(state.pokeSave).then(async () => {
+    const response = await fetch(`${API}/app/send`, {
+      method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "互动保存失败");
+    if (id === conversationId) {
+      for (const message of result.messages || []) {
+        if (!messageNodes.has(message.id)) render(message);
+      }
+    }
+    return true;
+  }).catch(error => {
+    if (id === conversationId) showMemoryToast(error.message, true);
+    return false;
+  }).finally(() => {
+    if (state.pokeSave === write) delete state.pokeSave;
+  });
+  state.pokeSave = write;
+  return write;
+}
+
+function openPokeSheet(avatar, id) {
+  if (document.querySelector("#pokeSheet")) return;
+  const dialog = document.createElement("dialog");
+  dialog.id = "pokeSheet";
+  dialog.className = "model-sheet";
+  dialog.setAttribute("aria-labelledby", "pokeTitle");
+  dialog.innerHTML = `
+    <div class="sheet-handle-zone" data-cp="none"><span class="sheet-handle" aria-hidden="true"></span></div>
+    <div class="model-sheet-head"><h2 id="pokeTitle">和 Lucien 互动</h2><button type="button" aria-label="关闭">×</button></div>
+    <form class="model-sheet-scroll">
+      <div class="poke-choices"></div>
+      <label>自定义动作<input name="phrase" maxlength="40" autocomplete="off" placeholder="写一句动作，接在 Sienna 后面"></label>
+      <output class="poke-line" aria-live="polite"></output>
+      <label class="pill-switch-row"><input type="checkbox" name="remember" class="pill-switch" role="switch"><span>设为默认动作</span></label>
+      <button class="primary-button" type="submit">确认互动</button>
+    </form>`;
+  const form = dialog.querySelector("form");
+  const field = form.elements.phrase;
+  const choices = form.querySelector(".poke-choices");
+  const confirm = form.querySelector("button[type=submit]");
+  function preview() {
+    const action = field.value.trim();
+    field.setCustomValidity(action && !/^[\p{L}\p{N}_ ，。！？、…～‘’“”]+$/u.test(action) ? "请使用单行文字和常用中文标点，不含表情" : "");
+    form.querySelector("output").textContent = action ? "Sienna " + action : "";
+    confirm.disabled = !action;
+    pokeChoices.forEach(([, phrase], i) => {
+      choices.children[i].setAttribute("aria-pressed", String(phrase === action));
+    });
+  }
+  for (const [name, phrase] of pokeChoices) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    button.onclick = () => { field.value = phrase; preview(); };
+    choices.append(button);
+  }
+  field.value = defaultPoke();
+  field.oninput = preview;
+  preview();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (confirm.disabled || id !== conversationId) return;
+    const action = field.value.trim();
+    const remember = form.elements.remember.checked;
+    if (form.dataset.saving) return;
+    form.dataset.saving = "true";
+    confirm.disabled = true;
+    if (await savePoke(avatar, id, action)) {
+      if (remember) localStorage.setItem(pokeDefaultKey, action);
+      closeSurfaceDialog(dialog);
+    } else {
+      delete form.dataset.saving;
+      preview();
+    }
+  };
+  dialog.querySelector(".model-sheet-head button").onclick = () => closeSurfaceDialog(dialog);
+  dialog.onclick = event => { if (event.target === dialog) closeSurfaceDialog(dialog); };
+  dialog.oncancel = event => { event.preventDefault(); closeSurfaceDialog(dialog); };
+  dialog.onclose = () => { resetSurfaceDialog(dialog); dialog.remove(); };
+  document.body.append(dialog);
+  bindSheetDrag(dialog, dialog.querySelector(".sheet-handle-zone"));
+  showSurfaceDialog(dialog, avatar);
+}
+
+function bindPoke(avatar) {
+  const id = conversationId;
+  let firstTap = -Infinity, timer, startX, startY, held = false;
+  const ready = () => avatar.isConnected && id === conversationId && currentView() === "chat" && !send.disabled;
+  const stop = () => clearTimeout(timer);
+  avatar.addEventListener("pointerdown", event => {
+    if (!ready() || event.button !== 0 || !event.isPrimary) return;
+    stop();
+    held = false;
+    startX = event.clientX;
+    startY = event.clientY;
+    timer = setTimeout(() => {
+      if (!ready()) return;
+      held = true;
+      firstTap = -Infinity;
+      openPokeSheet(avatar, id);
+    }, 500);
+  });
+  avatar.addEventListener("pointermove", event => {
+    if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) stop();
+  });
+  for (const type of ["pointerup", "pointerleave", "pointercancel"]) avatar.addEventListener(type, stop);
+  avatar.addEventListener("contextmenu", event => event.preventDefault());
+  avatar.addEventListener("click", () => {
+    if (!ready() || held) return;
+    const now = performance.now();
+    if (now - firstTap > 350) {
+      firstTap = now;
+      return;
+    }
+    firstTap = -Infinity;
+    return savePoke(avatar, id, defaultPoke());
+  });
+}
+
 function messageAvatar(owner) {
   const avatar = document.createElement("span");
   avatar.className = "message-avatar";
@@ -163,6 +302,7 @@ function messageAvatar(owner) {
   image.alt = "";
   avatar.append(fallback, image);
   syncAvatarElement(avatar);
+  if (owner === "lucien") bindPoke(avatar);
   return avatar;
 }
 
