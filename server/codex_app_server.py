@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from server.processes import terminate_process_tree
+from server.model_calls import codex_network_stage
 
 import asyncio
 import contextlib
@@ -541,7 +542,7 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                 will_retry = params.get("willRetry")
                 if will_retry is True or (will_retry is None and str(detail or "").startswith("Reconnecting...")):
                     reconnecting = True
-                    yield CodexAppServerEvent("reconnect_started")
+                    yield CodexAppServerEvent("reconnect_started", text=codex_network_stage(detail) or "")
                     yield CodexAppServerEvent("activity")
                     continue
             if reconnecting:

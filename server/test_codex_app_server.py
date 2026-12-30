@@ -384,6 +384,7 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1].kind, "completed")
         phases = [event.kind for event in events]
         self.assertEqual(phases.count("reconnect_started"), 1)
+        self.assertEqual(events[phases.index("reconnect_started")].text, "stream")
         self.assertEqual(phases.count("reconnect_ended"), 1)
         self.assertLess(phases.index("reconnect_started"), phases.index("reconnect_ended"))
 

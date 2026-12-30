@@ -131,9 +131,22 @@ export function createMindUI({
   if(/json|invalid_response|empty_response|incomplete_response/.test(value))return "模型返回异常";
   return "行动判断或执行失败";
  }
+ function appendDiagnostics(content,attempts){
+  const seconds=ms=>(ms/1000).toFixed(2)+" 秒";
+  for(const d of attempts||[]){
+   const timing=["实际经过 "+seconds(d.wall_ms),"单调计时 "+seconds(d.elapsed_ms),"差值 "+seconds(d.gap_ms)];
+   content.append(el("p","mind-action-meta",timing.join(" · ")));
+   if(d.gap_ms>5000)content.append(el("p","mind-caption","疑似系统挂起，也可能是系统时间调整"));
+   const stage=({dns:"DNS 解析",connect:"连接被拒绝",disconnect:"连接中断",stream:"响应流中断",websocket:"WebSocket 连接",reconnect:"Codex 重连（具体阶段未知）"})[d.stage];
+   const probe=({reachable:"TCP 可达",unreachable:"探测期间 TCP 不可达",pending:"探测未完成"})[d.probe];
+   const result=d.retries?("重试 "+d.retries+" 次，"+(d.status==="succeeded"?"模型调用成功":"模型调用未完成")):null;
+   if(stage)content.append(el("p","mind-action-meta",[stage,probe,result].filter(Boolean).join(" · ")));
+  }
+ }
  function appendFailure(content,f){
   if(!f)return;
   content.append(el("p","mind-action-error",failureCategory(f.reason)));
+  appendDiagnostics(content,f.diagnostics);
   const rows=[
    ["模型及渠道",[f.model,f.provider,f.connection].filter(Boolean).join(" · ")||"未记录"],
    ["失败阶段",({model_call:"模型调用",decision:"解析或校验决策",execution:"行动执行"})[f.stage]||"未记录"],
@@ -289,6 +302,7 @@ export function createMindUI({
    });
    if(type==="decisions")return actionEntry("意图 #"+x.intent_id+" · "+(actionStates[x.status]||label(x.status)),[x.reason,x.failure?null:x.error].filter(Boolean).join("\n"),[x.failure?failureCategory(x.failure.reason):null,formatTime(x.occurred_at),x.provider_id,x.connection_name||x.provider_host,x.model].filter(Boolean).join(" · "),actionStatus(x,type),content=>{
     appendFailure(content,x.failure);
+    if(!x.failure)appendDiagnostics(content,x.diagnostics);
     if(x.model_requests){
      const r=x.model_requests;
      content.append(el("p","mind-caption","模型请求 "+r.requests+(r.cli_turns?"（CLI 调用 "+r.cli_turns+" 次，内部请求数未知）":"")+

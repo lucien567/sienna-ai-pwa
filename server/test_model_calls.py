@@ -1,4 +1,6 @@
 import asyncio
+import socket
+from unittest.mock import AsyncMock, Mock, patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,6 +116,75 @@ class ModelCallsTest(unittest.IsolatedAsyncioTestCase):
         row = rows[0]
         self.assertEqual((row["model_id"], row["source"], row["related_id"]), ("actual-model", "memory_auto", "3"))
         self.assertEqual((row["transport_retries"], row["input_tokens"], row["status"]), (1, 11, "succeeded"))
+
+    async def test_background_dns_waits_for_socket_before_retry(self):
+        endpoint = "https://example.invalid/v1/messages"
+        dns = socket.gaierror(socket.EAI_AGAIN, "temporary failure")
+        for reachable in (True, False):
+            writer = Mock()
+            send = AsyncMock(side_effect=[dns, "ok"])
+            records = []
+            with call_scope("dream_auto", automatic=True, diagnostics=records), patch(
+                "server.model_calls.asyncio.sleep", new_callable=AsyncMock
+            ), patch("server.model_calls.asyncio.open_connection",
+                     side_effect=[dns, (None, writer)] if reachable else dns) as probe:
+                with ModelAttempt(self.storage, {"provider_id": "openai_compatible"}) as attempt:
+                    if reachable:
+                        self.assertEqual(await attempt.request(send, endpoint=endpoint), "ok")
+                        attempt.response()
+                        writer.close.assert_called_once()
+                    else:
+                        with self.assertRaises(socket.gaierror):
+                            await attempt.request(send, endpoint=endpoint)
+            self.assertEqual(send.await_count, 2 if reachable else 1)
+            self.assertEqual(probe.await_count, 2 if reachable else 3)
+            probe.assert_awaited_with("example.invalid", 443)
+            self.assertEqual(records[0]["stage"], "dns")
+            self.assertEqual(records[0]["probe"], "reachable" if reachable else "unreachable")
+            self.assertEqual(records[0]["retries"], int(reachable))
+
+    async def test_disconnect_is_not_replayed_and_healthy_call_never_probes(self):
+        from server.dreams import DreamService
+        with call_scope("dream_auto", related_id=4, automatic=True), patch(
+            "server.model_calls.wait_for_network"
+        ) as probe:
+            send = AsyncMock(side_effect=[ConnectionResetError(), "ok"])
+            with self.assertRaises(ConnectionResetError):
+                with ModelAttempt(self.storage, {"provider_id": "openai_compatible"}) as attempt:
+                    await attempt.request(send, endpoint="https://example.invalid")
+            send.assert_awaited_once()
+            with self.storage._database() as db:
+                self.assertTrue(DreamService._unknown_outcome(db, {"id": 4, "error": "ProviderError"}))
+            with ModelAttempt(self.storage, {"provider_id": "openai_compatible"}) as attempt:
+                self.assertEqual(await attempt.request(send, endpoint="https://example.invalid"), "ok")
+                attempt.response()
+            probe.assert_not_awaited()
+
+    async def test_codex_reconnect_observes_same_turn_without_replay(self):
+        from server.codex_chat import _codex_events
+        from server.codex_app_server import CodexAppServerEvent
+
+        async def events(*args, **kwargs):
+            yield CodexAppServerEvent("request_dispatching")
+            yield CodexAppServerEvent("request_submitted")
+            yield CodexAppServerEvent("reconnect_started", text="websocket")
+            await asyncio.sleep(0)
+            yield CodexAppServerEvent("reconnect_started")
+            yield CodexAppServerEvent("completed")
+
+        records = []
+        with call_scope("dream_auto", automatic=True, storage=self.storage, diagnostics=records), patch(
+            "server.codex_chat.stream_codex_app_server", side_effect=events
+        ) as stream, patch("server.codex_chat.codex_web_search_supported", return_value=True), patch(
+            "server.model_calls.wait_for_network", return_value=True
+        ) as probe:
+            result = [e async for e in _codex_events("test", command=["mock"])]
+        stream.assert_called_once()
+        probe.assert_awaited_once()
+        self.assertEqual(result[-1].kind, "completed")
+        self.assertEqual(records[0]["stage"], "websocket")
+        self.assertEqual(records[0]["retries"], 2)
+        self.assertEqual(records[0]["status"], "succeeded")
 
     async def test_chat_ledger_replaces_only_the_matching_reply_metric(self):
         self.storage.bind_conversation("c", "codex", "codex")
