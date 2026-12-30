@@ -26,6 +26,7 @@ class Element {
   }
   get textContent() { return this.children.length ? this.children.map(x => x.textContent).join("") : this._text; }
   set textContent(value) { this.replaceChildren(); this._text = String(value); }
+  get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   remove() {
     if (!this.parent) return;
@@ -576,4 +577,32 @@ test("only fresh on-screen pokes shake the chat, with separate prose", async () 
   assert.deepEqual(effects, [500, 35]);
   emit("message", {...event, id: 15, text: "", meta: {conversation_id: "main", presentation: {silent: true}}});
   assert.equal(context.messageNodes.get(15).hidden, true);
+});
+
+test("poke stays at its original boundary in live replies and history", async () => {
+  const poke = "Lucien 戳了戳 Sienna";
+  for (const [left, right] of [["", ""], ["", "早"], ["早🌱", "醒了吗"], ["早", ""]]) {
+    const {context, emit, delta} = fixture();
+    context.currentView = () => "chat";
+    const parts = [left, poke, right].filter(Boolean);
+    const event = {id: replyMessageId, from: "ai", kind: "reply", text: parts.join("\n\n"),
+      meta: {conversation_id: "main", reply_to_message_id: sourceMessageId,
+        presentation: {poke, poke_offset: left ? left.length + 2 : 0}}};
+    if (left) delta(1, left);
+    emit("message", event);
+    function check() {
+      const row = context.messageNodes.get(replyMessageId);
+      const visible = [];
+      function visit(node) {
+        if (node.classList.contains("poke-line") || node.classList.contains("message")) visible.push(node.textContent.trim());
+        else node.children.forEach(visit);
+      }
+      visit(row);
+      assert.deepEqual(visible, parts);
+    }
+    check();
+    context.fetch = async () => ({ok: true, json: async () => ({messages: [event]})});
+    await context.history();
+    check();
+  }
 });

@@ -696,6 +696,11 @@ async def prepare_hook_text_actions(continuity, context, body, *, send):
             marker = "[[image:" + job["id"] + "]]"
             if marker not in markers:
                 markers.append(marker)
+    if send and any(isinstance(a, dict) and a.get("type") == "poke" for a in other):
+        before, _, tail = body.rpartition("<home-actions>")
+        block = "<home-actions>" + json.dumps(other, ensure_ascii=False) + "</home-actions>"
+        clean = before + block + tail.partition("</home-actions>")[2]
+        other = []
     if markers:
         clean = "\n\n".join(filter(None, (clean, *markers)))
     if other:

@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "7036128404896445007";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=7036128404896445007";
-import { createSummaryUi } from "./summary-ui.js?v=7036128404896445007";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7036128404896445007";
-import { renderMarkdown } from "./markdown.js?v=7036128404896445007";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=7036128404896445007";
-import { createReadingRoom } from "./reading.js?v=7036128404896445007";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7036128404896445007";
-import { createVoiceSettings } from "./voice-settings.js?v=7036128404896445007";
-import { installSelectSheet } from "./select-sheet.js?v=7036128404896445007";
+const FRONTEND_BUILD = "15475484969806187407";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=15475484969806187407";
+import { createSummaryUi } from "./summary-ui.js?v=15475484969806187407";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15475484969806187407";
+import { renderMarkdown } from "./markdown.js?v=15475484969806187407";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=15475484969806187407";
+import { createReadingRoom } from "./reading.js?v=15475484969806187407";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15475484969806187407";
+import { createVoiceSettings } from "./voice-settings.js?v=15475484969806187407";
+import { installSelectSheet } from "./select-sheet.js?v=15475484969806187407";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -620,7 +620,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=7036128404896445007";
+import { createMindUI } from "./mind-ui.js?v=15475484969806187407";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7790,8 +7790,9 @@ function appendChatPhoto(bubble, message, attachment, collectionStatus) {
 // Each reference belongs to one visual bubble. Keep the underlying turn intact.
 function replySegments(message) {
   const text = message.text || "";
-  const refs = message.meta?.presentation?.message_replies || [];
-  if (!refs.length) return visualSegments(text, chatBubbleStyle);
+  const { message_replies: refs = [], poke, poke_offset: pokeOffset } = message.meta?.presentation || {};
+  const positioned = poke && Number.isInteger(pokeOffset);
+  if (!refs.length && !positioned) return visualSegments(text, chatBubbleStyle);
   const parts = [];
   let start = 0, source = null;
   function add(end) {
@@ -7801,11 +7802,18 @@ function replySegments(message) {
     items[0].replySource = source;
     parts.push(...items);
   }
-  for (const ref of refs) {
+  const boundaries = positioned
+    ? [...refs, { offset: pokeOffset, poke }].sort((a, b) => a.offset - b.offset)
+    : refs;
+  for (const ref of boundaries) {
     const offset = ref.offset || 0;
     add(offset);
     start = offset;
-    source = ref;
+    if (ref.poke) {
+      parts.push({ type: "poke", text: poke });
+      start += poke.length;
+      source = null;
+    } else source = ref;
   }
   add(text.length);
   return parts;
@@ -7953,10 +7961,13 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
   const { poke, silent } = message.meta?.presentation || {};
-  const prose = poke ? message.text.slice(poke.length).trimStart() : message.text;
+  const leadingPoke = poke && message.meta.presentation.poke_offset == null;
+  const prose = leadingPoke ? message.text.slice(poke.length).trimStart() : message.text;
   const segments = message.meta?.presentation?.attachment_prompt || silent || (poke && !prose) ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : replySegments(poke ? { ...message, text: prose } : message);
+    : replySegments(leadingPoke ? { ...message, text: prose } : message);
+  const pokeIndex = segments.findIndex(segment => segment.type === "poke");
+  if (pokeIndex >= 0) segments.splice(pokeIndex, 1);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -8210,6 +8221,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     line.textContent = poke;
     group.classList.add("with-poke");
     if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
+    else if (pokeIndex > 0) content.insertBefore(line, content.children[inside.length + pokeIndex] || null);
     else group.insertBefore(line, group.firstElementChild);
   }
   if (message.from === "ai" && !isAutonomous && (!previous || livePreview)

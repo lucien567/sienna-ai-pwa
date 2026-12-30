@@ -712,7 +712,7 @@ class InnerActionTests(unittest.TestCase):
     def test_proactive_poke(self):
         from server.space_context import SpaceContinuity
         generate = AsyncMock(return_value=json.dumps({"decision": "execute", "action": "send_message",
-            "body": '<home-actions>[{"type":"poke"}]</home-actions>'}))
+            "body": '早呀<home-actions>[{"type":"poke"}]</home-actions>醒了吗'}))
         publish = AsyncMock()
         space = SpaceContinuity(self.storage, None)
         service = ActionService(self.storage, generate, publish=publish,
@@ -730,7 +730,8 @@ class InnerActionTests(unittest.TestCase):
             asyncio.run(service.tick())
         publish.assert_awaited_once()
         message, = self.storage.history("main", 0, 10)
-        self.assertEqual(json.loads(message["presentation"])["poke"], "Lucien 戳了戳 Sienna")
+        self.assertEqual(message["text"], "早呀\n\nLucien 戳了戳 Sienna\n\n醒了吗")
+        self.assertEqual(json.loads(message["presentation"])["poke_offset"], 4)
         self.assertEqual(service.list()["receipts"][0]["message_id"], message["id"])
 
     def test_proactive_message_persisted_and_published_once(self):

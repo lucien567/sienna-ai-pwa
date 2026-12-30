@@ -143,7 +143,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.submit("other", "sienna", "codex", "codex", "早", [])
         await self.coordinator.wait_idle("other")
         reply = self.storage.history("other", 0, 10)[-1]
-        self.assertEqual(reply["text"], "Lucien 捏了捏 Sienna 的脸\n\n早呀")
+        self.assertEqual(reply["text"], "早呀\n\nLucien 捏了捏 Sienna 的脸")
         notify.assert_awaited_once_with("chat", "other", reply["text"], reply["id"])
 
     async def test_chat_application_context_includes_full_thought_and_compact_capabilities(self):

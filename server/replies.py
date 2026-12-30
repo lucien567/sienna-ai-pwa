@@ -19,7 +19,7 @@ from server.events import EventHub
 from server.context_projection import SummaryProblem
 from server.integrations import ProviderError
 from server.reading import split_turn_context as _split_turn_context
-from server.message_reply import POKE_GUIDE, REPLY_GUIDE, attach_poke, attach_replies
+from server.message_reply import POKE_GUIDE, REPLY_GUIDE, attach_poke, attach_replies, mark_poke
 from server.space_context import ActionStreamFilter, split_reply_actions, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -1123,8 +1123,11 @@ class ReplyCoordinator:
             home_emitted = int("<home-actions>" in reply_text or "</home-actions>" in reply_text)
             home_outcome = protocol("home_actions", bool(self.present_reply) and not independent_auto, home_emitted)
             home_requested = []
+            poke = None
             if home_emitted and not independent_auto:
                 _, home_requested = split_reply_actions(reply_text, outcomes=home_outcome)
+                if header_filter and self.present_reply:
+                    reply_text, poke = mark_poke(reply_text, home_requested)
                 if not home_requested and not home_outcome["format_invalid"]:
                     home_outcome["declined"] += 1
             if not independent_auto:
@@ -1149,8 +1152,8 @@ class ReplyCoordinator:
             if header_filter and "<reply" in reply_text:
                 with self.storage._database() as db:
                     reply_text = attach_replies(db, conversation_id, reply_text, presentation, before=message_id+1)
+            reply_text = attach_poke(reply_text, presentation, poke)
             if header_filter and self.present_reply and not presentation_failed:
-                reply_text = attach_poke(reply_text, presentation, home_requested)
                 if (home_requested == [{"type": "silent"}] and not reply_text.strip() and not collection_attachments
                         and public_message(source_message)["meta"].get("presentation", {}).get("poke")):
                     presentation["silent"] = True

@@ -14,7 +14,7 @@ from server.drives import DriveEngine, active_drives, complete_action, config_fr
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
 from server.chat_sources import merge_sources
-from server.message_reply import POKE_GUIDE, REPLY_GUIDE, attach_poke, attach_replies
+from server.message_reply import POKE_GUIDE, REPLY_GUIDE, attach_poke, attach_replies, mark_poke
 
 LOG=logging.getLogger(__name__)
 CAPABILITIES = {
@@ -1347,14 +1347,16 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
             body = strip_memory_tags(body).strip()
             presentation = {}
             from server.space_context import split_reply_actions
-            clean, requested = split_reply_actions(body)
+            _, requested = split_reply_actions(body)
+            poke = None
+            if not row["conversation_id"].startswith("reading-"):
+                body, poke = mark_poke(body, requested)
             if present_reply:
                 body, presentation = present_reply(body, row["conversation_id"])
             else:
-                body = clean
+                body, _ = split_reply_actions(body)
             body = attach_replies(db, row["conversation_id"], body, presentation)
-            if not row["conversation_id"].startswith("reading-"):
-                body = attach_poke(body, presentation, requested)
+            body = attach_poke(body, presentation, poke)
             if sources:
                 presentation["sources"] = sources
             if not body:
