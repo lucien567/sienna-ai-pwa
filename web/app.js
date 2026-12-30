@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "12346504008917383277";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=12346504008917383277";
-import { createSummaryUi } from "./summary-ui.js?v=12346504008917383277";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12346504008917383277";
-import { renderMarkdown } from "./markdown.js?v=12346504008917383277";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=12346504008917383277";
-import { createReadingRoom } from "./reading.js?v=12346504008917383277";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12346504008917383277";
-import { createVoiceSettings } from "./voice-settings.js?v=12346504008917383277";
-import { installSelectSheet } from "./select-sheet.js?v=12346504008917383277";
+const FRONTEND_BUILD = "9162129998767003797";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=9162129998767003797";
+import { createSummaryUi } from "./summary-ui.js?v=9162129998767003797";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9162129998767003797";
+import { renderMarkdown } from "./markdown.js?v=9162129998767003797";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=9162129998767003797";
+import { createReadingRoom } from "./reading.js?v=9162129998767003797";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9162129998767003797";
+import { createVoiceSettings } from "./voice-settings.js?v=9162129998767003797";
+import { installSelectSheet } from "./select-sheet.js?v=9162129998767003797";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -720,7 +720,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=12346504008917383277";
+import { createMindUI } from "./mind-ui.js?v=9162129998767003797";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -8318,7 +8318,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (poke) {
     const line = document.createElement("div");
     line.className = "poke-line";
-    line.textContent = poke;
+    line.textContent = message.from === "human" ? poke.replace(/^Sienna /, "你 ") : poke;
     group.classList.add("with-poke");
     if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
     else if (pokeIndex > 0) content.insertBefore(line, content.children[inside.length + pokeIndex] || null);

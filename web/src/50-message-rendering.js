@@ -1191,7 +1191,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (poke) {
     const line = document.createElement("div");
     line.className = "poke-line";
-    line.textContent = poke;
+    line.textContent = message.from === "human" ? poke.replace(/^Sienna /, "你 ") : poke;
     group.classList.add("with-poke");
     if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
     else if (pokeIndex > 0) content.insertBefore(line, content.children[inside.length + pokeIndex] || null);

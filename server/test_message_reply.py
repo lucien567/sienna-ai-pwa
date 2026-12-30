@@ -39,7 +39,7 @@ class MessageReplyTest(unittest.TestCase):
         from server.message_reply import mark_poke, attach_poke
         from server.space_context import SpaceContinuity, split_reply_actions
         block = '<home-actions>[{"type":"poke"}]</home-actions>'
-        label = "Lucien 戳了戳 Sienna"
+        label = "Lucien 戳了戳你"
         for left, right in [("", ""), ("", "早"), ("早🌱", "醒了吗"), ("早", "")]:
             raw = left + block + right
             marked, poke = mark_poke(raw, split_reply_actions(raw)[1])
