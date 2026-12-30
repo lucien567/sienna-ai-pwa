@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "8639225681795866296";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=8639225681795866296";
-import { createSummaryUi } from "./summary-ui.js?v=8639225681795866296";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8639225681795866296";
-import { renderMarkdown } from "./markdown.js?v=8639225681795866296";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=8639225681795866296";
-import { createReadingRoom } from "./reading.js?v=8639225681795866296";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8639225681795866296";
-import { createVoiceSettings } from "./voice-settings.js?v=8639225681795866296";
-import { installSelectSheet } from "./select-sheet.js?v=8639225681795866296";
+const FRONTEND_BUILD = "14913652645824050203";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=14913652645824050203";
+import { createSummaryUi } from "./summary-ui.js?v=14913652645824050203";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14913652645824050203";
+import { renderMarkdown } from "./markdown.js?v=14913652645824050203";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14913652645824050203";
+import { createReadingRoom } from "./reading.js?v=14913652645824050203";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14913652645824050203";
+import { createVoiceSettings } from "./voice-settings.js?v=14913652645824050203";
+import { installSelectSheet } from "./select-sheet.js?v=14913652645824050203";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -580,7 +580,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=8639225681795866296";
+import { createMindUI } from "./mind-ui.js?v=14913652645824050203";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";

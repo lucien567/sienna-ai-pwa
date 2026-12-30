@@ -12,6 +12,7 @@ import os
 import re
 import socket
 from time import monotonic
+from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
@@ -117,6 +118,7 @@ class CallScope:
     storage: object = None
     observe_capability: Callable[[str, str], None] | None = None
     observe_sources: Callable[[list[dict[str, str]]], None] | None = None
+    diagnostics: list | None = None
 
 
 current_call = ContextVar("model_call_scope", default=None)
@@ -127,10 +129,10 @@ model_call_deadline = ContextVar("model_call_deadline", default=None)
 @contextmanager
 def call_scope(source, conversation_id=None, message_id=None, *, task_id=None, related_id=None,
                automatic=False, deadline=None, eligible_at=None, storage=None, observe_capability=None,
-               observe_sources=None):
+               observe_sources=None, diagnostics=None):
     scope = CallScope(source, conversation_id, message_id, task_id or uuid4().hex,
                       str(related_id) if related_id is not None else None, automatic, deadline, eligible_at, storage,
-                      observe_capability, observe_sources)
+                      observe_capability, observe_sources, diagnostics)
     token = current_call.set(scope)
     try:
         yield scope
@@ -313,6 +315,51 @@ def background_usage(db, settings, at):
             "hook": hook_request_usage(db, settings, at), "appointment": hook_request_usage(db, settings, at, source="appointment")}
 
 
+def codex_network_stage(detail):
+    # Keep only the category. Provider errors may contain private URLs.
+    text = str(detail).lower()
+    if "dns" in text or "name resolution" in text:
+        return "dns"
+    if "websocket" in text:
+        return "websocket"
+    if "stream" in text and any(word in text for word in ("disconnect", "interrupt", "error", "failed")):
+        return "stream"
+    if "connection reset" in text or "connection closed" in text:
+        return "disconnect"
+    if text.startswith("reconnecting"):
+        return "reconnect"
+    return None
+
+
+def network_stage(error):
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, socket.gaierror):
+        return "dns"
+    if isinstance(cause, ConnectionRefusedError):
+        return "connect"
+    if isinstance(cause, IncompleteRead):
+        return "stream"
+    if isinstance(cause, ConnectionError):
+        return "disconnect"
+    return None
+
+
+async def wait_for_network(endpoint):
+    """Probe only the destination socket. Never send headers, prompts or credentials."""
+    target = urlsplit(endpoint)
+    for delay in (1, 3, 6):
+        await asyncio.sleep(delay)
+        try:
+            async with asyncio.timeout(3):
+                _, writer = await asyncio.open_connection(
+                    target.hostname, target.port or (443 if target.scheme == "https" else 80))
+                writer.close()
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class ModelAttempt:
     def __init__(self, storage, route):
         self.storage = storage
@@ -324,6 +371,10 @@ class ModelAttempt:
         self.id = None
         self.raw = None
         self.retries = 0
+        self.background_network = bool(self.scope and self.scope.automatic and
+                                       self.scope.source in {"hook", "dream_auto"})
+        self.network = {}
+        self.probe_task = None
         self.submission = "not_submitted"
         self.model = route.get("model", "")
         self.returned = False
@@ -334,6 +385,7 @@ class ModelAttempt:
 
     def __enter__(self):
         self.started = monotonic()
+        self.wall_start = datetime.now(timezone.utc)
         if self.scope is None:
             return self
         try:
@@ -399,7 +451,19 @@ class ModelAttempt:
         self.retries += 1
         self._checkpoint()
 
-    async def request(self, send):
+    def observe_codex_reconnect(self, stage, official):
+        # The CLI owns retries. Keep draining events even while the network is down.
+        self.network["stage"] = stage or self.network.get("stage", "reconnect")
+        if stage and official and not self.probe_task:
+            self.probe_task = asyncio.create_task(self.recover_network("https://chatgpt.com", stage))
+
+    async def recover_network(self, endpoint, stage):
+        self.network.update(stage=stage, probe="pending")
+        reachable = await wait_for_network(endpoint)
+        self.network["probe"] = "reachable" if reachable else "unreachable"
+        return reachable
+
+    async def request(self, send, *, endpoint=None):
         """Only retry pre-connection failures here, where no provider accepted the payload."""
         self.submitted()
         for delay in (1, 3, None):
@@ -415,9 +479,15 @@ class ModelAttempt:
                 retryable = isinstance(cause, ConnectionRefusedError) or (
                     isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN
                 )
+                if self.background_network and (stage := network_stage(error)):
+                    self.network["stage"] = stage
                 if not self.scope or not self.scope.automatic or not retryable or delay is None:
                     raise
-                await asyncio.sleep(delay)
+                if self.background_network and endpoint:
+                    if not await self.recover_network(endpoint, stage):
+                        raise
+                else:
+                    await asyncio.sleep(delay)
                 # A blocked retry never enters the transport.
                 self.submitted()
                 self.reconnect()
@@ -461,6 +531,8 @@ class ModelAttempt:
         self.observe_usage(raw, model)
 
     def __exit__(self, kind, error, traceback):
+        if self.probe_task and not self.probe_task.done():
+            self.probe_task.cancel()
         if self.id is None:
             return
         reason, pause = error_details(error) if error is not None else (None, False)
@@ -474,6 +546,17 @@ class ModelAttempt:
                       and asyncio.get_running_loop().time() >= self.deadline else "interrupted")
         elif error is not None:
             status = "failed"
+        elapsed = round((monotonic() - self.started) * 1000)
+        if self.background_network:
+            if error and self.connection[0] == "codex" and (stage := codex_network_stage(error)):
+                self.network["stage"] = stage
+            wall = round((datetime.now(timezone.utc) - self.wall_start).total_seconds() * 1000)
+            diagnostic = dict(wall_ms=wall, elapsed_ms=elapsed, gap_ms=wall-elapsed,
+                              retries=self.retries, status=status, **self.network)
+            if self.scope.diagnostics is not None:
+                self.scope.diagnostics.append(diagnostic)
+            if self.network or wall - elapsed > 5000:
+                _LOG.warning("Background model attempt %s %s %s", self.id, self.scope.source, diagnostic)
         provider = self.connection[0]
         if trace := getattr(self, "thread_trace", None):
             self.raw = {**(self.raw or {}), "home_thread": trace}
@@ -487,7 +570,7 @@ class ModelAttempt:
                     total_tokens=? WHERE id=?""",
                            (utc_stamp(), self.submission, status, reason, self.retries,
                             json.dumps(self.raw, separators=(",", ":")) if self.raw is not None else None,
-                            self.model, round((monotonic() - self.started) * 1000), *usage.values(), self.id))
+                            self.model, elapsed, *usage.values(), self.id))
                 if pause and self.submission != "not_submitted":
                     db.execute("""INSERT INTO model_call_pauses VALUES (?, ?, ?, ?)
                         ON CONFLICT(provider_id, connection_id, destination_fingerprint)

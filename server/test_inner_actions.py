@@ -105,7 +105,10 @@ class InnerActionTests(unittest.TestCase):
                     attempt.reconnect()
                     raise RuntimeError("insufficient quota")
         with self.storage._database() as db:
+            db.execute("UPDATE model_call_attempts SET started_at=?,finished_at=?,elapsed_ms=89000",
+                       ("2026-12-29T18:41:24Z", "2026-12-29T18:52:18Z"))
             failure = failure_details(db, {"id": 7, "status": "failed", "error": "CodexAppServerError"})
+        self.assertEqual(failure["diagnostics"][0]["gap_ms"], 565000)
         self.assertEqual(failure["reason"], "billing")
         self.assertEqual(failure["model"], "actual-model")
         self.assertEqual(failure["connection"], "Codex")
@@ -119,6 +122,9 @@ class InnerActionTests(unittest.TestCase):
         usage = {"prompt_tokens": 13, "completion_tokens": 2, "total_tokens": 15}
 
         async def invalid_answer(_prompt, _conversation, options):
+            from server.model_calls import current_call
+            self.assertGreater(current_call.get().deadline - asyncio.get_running_loop().time(), 600)
+            self.assertNotIn("diagnostics", options["hook_turn_data"])
             options["observe"]({"provider_id": "openai_compatible", "model": "actual-model", "usage": usage})
             return raw
 

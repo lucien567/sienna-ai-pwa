@@ -823,14 +823,17 @@ class ActionService:
                 hook_context = HookToolContext(item["conversation_id"], item["decision_id"], bound,
                                                frozenset(item["capabilities"]), item["claimed_at"], bool(item.get("appointment_id")))
                 prompt = HOOK_DECISION_RULES + "\n" + json.dumps(payload, ensure_ascii=False)
-                async with asyncio.timeout(90) as timer:
+                # Channel deadlines govern generation. Never outlive the intent.
+                remaining = (dt(item["expires_at"]) - now()).total_seconds()
+                details["diagnostics"] = []
+                async with asyncio.timeout(90 if item.get("appointment_id") else remaining) as timer:
                     def observe_hook_sources(sources):
                         nonlocal hook_sources
                         hook_sources = merge_sources(hook_sources, sources)
 
                     with call_scope("appointment" if item.get("appointment_id") else "hook", item["conversation_id"], related_id=item["decision_id"],
                                     automatic=True, deadline=timer.when(), eligible_at=item["claimed_at"],
-                                    storage=self.storage, observe_sources=observe_hook_sources):
+                                    storage=self.storage, observe_sources=observe_hook_sources, diagnostics=details["diagnostics"]):
                         answer = await self.generate(prompt, item["conversation_id"], {
                             **item["model_options"],
                             "hook_turn_data": payload,
@@ -1031,10 +1034,17 @@ def autonomous(row, settings):
 
 def failure_details(db, decision):
     attempts = db.execute("""SELECT provider_id, model_id, connection_name, status, error_reason,
-        transport_retries, input_tokens, output_tokens, total_tokens, raw_usage
+        transport_retries, input_tokens, output_tokens, total_tokens, raw_usage, started_at, finished_at, elapsed_ms
         FROM model_call_attempts WHERE source='hook' AND related_id=? ORDER BY id""",
         (str(decision["id"]),)).fetchall()
     attempt = attempts[-1] if attempts else {}
+    diagnostics = decision.get("diagnostics") or []
+    if not diagnostics:
+        for row in attempts:
+            if row["finished_at"] and row["elapsed_ms"] is not None:
+                wall = round((dt(row["finished_at"]) - dt(row["started_at"])).total_seconds() * 1000)
+                diagnostics.append(dict(wall_ms=wall, elapsed_ms=row["elapsed_ms"], gap_ms=wall-row["elapsed_ms"],
+                                        stage="dns" if row["error_reason"] == "gaierror" else None))
     raw_error = decision.get("error", "")
     error_type = re.match(r"^[A-Za-z_][A-Za-z0-9_]*", raw_error)
     error = error_type[0] if error_type else safe_error(raw_error)
@@ -1045,7 +1055,7 @@ def failure_details(db, decision):
     usage = ({key: attempt[key] for key in ("input_tokens", "output_tokens", "total_tokens") if attempt[key] is not None}
              if attempt and attempt["raw_usage"] is not None else decision.get("usage"))
     return {
-        "reason": reason, "error": error,
+        "reason": reason, "error": error, "diagnostics": diagnostics,
         "provider": (attempt["provider_id"] if attempt else None) or decision.get("provider_id"),
         "model": (attempt["model_id"] if attempt else None) or decision.get("model"),
         "connection": (attempt["connection_name"] if attempt else None) or decision.get("connection_name"),
