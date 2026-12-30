@@ -4207,3 +4207,12 @@ button.reply-strip:active { opacity:.75; }
 #messages .with-poke .message-content > .poke-line { flex:none; width:calc(100% + 42px); margin-left:-42px; }
 #messages .message-group.with-poke { align-self:center; width:100%; max-width:100%; flex-wrap:wrap; }
 .poke-line { flex:0 0 100%; text-align:center; font-size:.78rem; line-height:1.6; color:color-mix(in srgb, #998478 72%, var(--home-muted)); overflow-wrap:anywhere; }
+#messages .message-avatar[data-avatar-owner="lucien"] > * { pointer-events:none; -webkit-touch-callout:none; }
+#pokeSheet { height:auto; }
+#pokeSheet form { display:grid; gap:14px; padding:6px 18px calc(18px + env(safe-area-inset-bottom)); }
+#pokeSheet .poke-choices { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+#pokeSheet .poke-choices button { padding:8px 4px; min-height:42px; background:var(--home-surface); border:1px solid var(--home-line); }
+#pokeSheet .poke-choices [aria-pressed="true"] { background:var(--home-selected); }
+#pokeSheet input[name="phrase"] { display:block; width:100%; margin-top:6px; padding:12px; border:1px solid var(--home-line); border-radius:14px; color:var(--home-ink); background:var(--home-surface); }
+#pokeSheet output { min-height:1.6em; }
+#pokeSheet .pill-switch-row { display:flex; align-items:center; gap:10px; }

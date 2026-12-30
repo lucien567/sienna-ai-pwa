@@ -135,6 +135,11 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             await self.coordinator.submit("main", "sienna", "codex", "codex", "", [], poke=True, turn_id="tap")
             await self.coordinator.wait_idle("main")
+        answer.assert_not_awaited()
+        self.assertEqual(len(self.storage.history("main", 0, 10)), 1)
+        for _ in range(2):
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "", [], turn_id="send")
+            await self.coordinator.wait_idle("main")
         answer.assert_awaited_once()
         notify.assert_not_awaited()
         user, skipped = self.storage.history("main", 0, 10)
@@ -145,6 +150,49 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         reply = self.storage.history("other", 0, 10)[-1]
         self.assertEqual(reply["text"], "早呀\n\nLucien 捏了捏 Sienna 的脸")
         notify.assert_awaited_once_with("chat", "other", reply["text"], reply["id"])
+
+    async def test_saved_pokes_are_scoped_and_projected_once(self):
+        for room, key, phrase in [("main", "hug", "抱了抱 Lucien"), ("main", "face", "捏了捏他的脸"),
+                                  ("other", "hug", "揉了揉头发")]:
+            await self.coordinator.submit(room, "sienna", "codex", "codex", "", [],
+                                          poke=True, poke_action=phrase, turn_id=key)
+        self.assertFalse(self.codex_calls or self.events.active or self.events.waiting)
+        store = ChatStorage(self.storage.path)
+        hook, _ = store.load_projection_inputs("main", None)
+        self.assertEqual([row["text"] for row in hook], ["Sienna 抱了抱 Lucien", "Sienna 捏了捏他的脸"])
+        sent = await self.coordinator.submit("main", "sienna", "codex", "codex", "早", [], turn_id="msg")
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(len(self.codex_calls), 1)
+        rows, _ = store.load_projection_inputs("main", sent["id"])
+        self.assertEqual([row["text"] for row in rows], ["Sienna 抱了抱 Lucien\n\nSienna 捏了捏他的脸\n\n早"])
+        self.assertEqual(len(store.history("main", 0, 10)), 4)
+        self.assertFalse(store.pending_pokes("main"))
+        self.assertEqual(len(store.pending_pokes("other")), 1)
+        with self.assertRaises(ReplyError):
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "", [], turn_id="empty")
+
+    async def test_queued_send_reserves_only_earlier_pokes(self):
+        calls = []
+        async def reply(cid, mid, *_):
+            rows, _ = self.storage.load_projection_inputs(cid, mid)
+            calls.append([row["text"] for row in rows])
+            return "答"
+        self.coordinator.codex_reply = reply
+        async def send(key, text="", **kwargs):
+            return await self.coordinator.submit("main", "sienna", "codex", "codex", text, [], turn_id=key, **kwargs)
+        await send("one", "早")
+        await send("tap", poke=True)
+        self.assertTrue((await send("two", "醒了吗"))["queued"])
+        await send("later", poke=True, poke_action="抱了抱 Lucien")
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], ["早"])
+        self.assertEqual("".join(calls[1]).count("戳了戳"), 1)
+        self.assertNotIn("抱了抱", "".join(calls[1]))
+        self.assertEqual(len(self.storage.pending_pokes("main")), 1)
+        await send("third")
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(calls[2], ["早", "答", "Sienna 戳了戳 Lucien\n\n醒了吗", "答", "Sienna 抱了抱 Lucien"])
 
     async def test_chat_application_context_includes_full_thought_and_compact_capabilities(self):
         thought = {"id": 12, "body": "这个念头的完整正文", "keywords": ["关键词"],

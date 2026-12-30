@@ -195,7 +195,7 @@ class ReplyCoordinator:
         requested_provider_id: str,
         text: str,
         attachments: list[dict[str, object]],
-        turn_context: str = "", *, bubbles=None, turn_id="", poke=False, retained=(), reply_target=None, reply_excerpt="",
+        turn_context: str = "", *, bubbles=None, turn_id="", poke=False, poke_action="戳了戳 Lucien", retained=(), reply_target=None, reply_excerpt="",
     ) -> dict[str, object]:
         conversation_id = conversation_id.strip() or "main"
         sender_id = sender_id.strip() or "sienna"
@@ -222,6 +222,22 @@ class ReplyCoordinator:
         if agent_id is None:
             message = "invalid provider_id" if requested_agent_id in {"codex", "claude"} else "unknown agent_id"
             raise ReplyError(400, message)
+        if poke:
+            if (reading_turn or sender_id != "sienna" or not turn_id or text.strip() or attachments
+                    or bubbles or retained or reply_target or not re.fullmatch(r"[\w ，。！？、…～‘’“”]{1,40}", poke_action.strip())):
+                raise ReplyError(400, "互动请使用 1 至 40 字的单行动作短句")
+            saved = self.storage.turn_rows(conversation_id, turn_id)
+            if saved:
+                return {"id": saved[-1]["id"], "messages": list(map(public_message, saved))}
+            if not existing:
+                self.storage.bind_conversation(conversation_id, agent_id, provider_id)
+            label = "Sienna " + poke_action.strip()
+            row = self.storage.save_message(conversation_id, sender_id, (existing or {}).get("agent_id", agent_id),
+                "user", label, [], presentation={"turn_id": turn_id, "poke": label, "poke_pending": True})
+            message = public_message(row)
+            self.events.publish_message(conversation_id, message)
+            return {**message, "messages": [message]}
+
         if provider_id != "codex" and provider_id not in await self.executor.available_providers():
             raise ReplyError(400, "provider_id is not configured")
         if (
@@ -240,11 +256,6 @@ class ReplyCoordinator:
         if existing and self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(409, "conversation not found")
         text = text.strip()
-        if poke:
-            if (reading_turn or sender_id != "sienna" or not turn_id or text or resolved
-                    or bubbles or retained or reply_target):
-                raise ReplyError(400, "戳一戳仅支持独立聊天轮次")
-            text = "Sienna 戳了戳 Lucien"
         attachment_prompt = not text and bool(resolved)
         if attachment_prompt:
             text = _ATTACHMENT_PROMPT
@@ -257,9 +268,30 @@ class ReplyCoordinator:
             # Older clients can send a group-level reply with only staged text.
             parts[-1] = (parts[-1][0], reply_target, reply_excerpt)
         texts = [part[0] for part in parts]
-        if not texts or sum(map(len, texts)) > 100_000:
+        ordinary = not reading_turn and sender_id == "sienna"
+        client_turn = bool(turn_id)
+        turn_id = turn_id or uuid4().hex
+        if retained:
+            turn_id = public_message(retained[0])["meta"]["presentation"]["turn_id"]
+        waiting = self.events.waiting.get(conversation_id, {})
+        if ordinary and client_turn:
+            if turn_id in waiting:
+                return {"queued": True, "turn_id": turn_id}
+            saved = self.storage.turn_rows(conversation_id, turn_id, include_pokes=True)
+            if saved:
+                return {"id": saved[-1]["id"], "messages": list(map(public_message, saved))}
+
+        pokes = []
+        if ordinary and client_turn and not retained:
+            reserved = {ident for entry in waiting.values() for ident in entry.get("poke_ids", ())}
+            pokes = [row for row in self.storage.pending_pokes(conversation_id) if row["id"] not in reserved]
+        poke_ids = [row["id"] for row in pokes]
+        if (not texts and not pokes) or sum(map(len, texts)) > 100_000:
             raise ReplyError(400, "消息为空或超过十万字")
         text = "\n\n".join([*(item["text"] for item in retained), *texts])
+
+        if not texts:
+            text = pokes[-1]["text"]
 
         if independent_co_reading:
             try:
@@ -275,25 +307,13 @@ class ReplyCoordinator:
         for item in public_attachments:
             if item.get("kind") == "image":
                 item["source"] = "uploaded"
-        ordinary = not reading_turn and sender_id == "sienna"
-        client_turn = bool(turn_id)
-        turn_id = turn_id or uuid4().hex
-        if retained:
-            turn_id = public_message(retained[0])["meta"]["presentation"]["turn_id"]
-        waiting = self.events.waiting.get(conversation_id, {})
-        if ordinary and client_turn:
-            if turn_id in waiting:
-                return {"queued": True, "turn_id": turn_id}
-            saved = self.storage.turn_rows(conversation_id, turn_id)
-            if saved:
-                return {"id": saved[-1]["id"], "messages": list(map(public_message, saved))}
 
         def save():
             if ordinary:
                 rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
                                                    texts, public_attachments, turn_context, turn_id, len(retained),
                                                    bubble_replies=[part[1:] for part in parts],
-                                                   attachment_prompt=attachment_prompt, poke=poke)
+                                                   attachment_prompt=attachment_prompt, poke_ids=poke_ids)
             else:
                 rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
                                                   text, public_attachments, turn_context=turn_context,
@@ -306,6 +326,8 @@ class ReplyCoordinator:
         if ordinary and self.is_busy(conversation_id):
             entry = {"turn_id": turn_id, "texts": texts[:-1] if attachment_prompt else texts,
                      "attachments": public_attachments}
+            if poke_ids:
+                entry["poke_ids"] = poke_ids
             self.events.waiting.setdefault(conversation_id, {})[turn_id] = entry
             self.events.queue_changed(conversation_id)
 
@@ -1155,7 +1177,7 @@ class ReplyCoordinator:
             reply_text = attach_poke(reply_text, presentation, poke)
             if header_filter and self.present_reply and not presentation_failed:
                 if (home_requested == [{"type": "silent"}] and not reply_text.strip() and not collection_attachments
-                        and public_message(source_message)["meta"].get("presentation", {}).get("poke")):
+                        and ({"poke", "has_pokes"} & public_message(source_message)["meta"].get("presentation", {}).keys())):
                     presentation["silent"] = True
             if collection_actions:
                 presentation["collection_actions"]=collection_actions
