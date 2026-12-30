@@ -151,6 +151,45 @@ function refreshAvatarImages() {
   document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
 }
 
+let lastPokeAt = -Infinity;
+const pendingPokes = new Set();
+
+function bindPoke(avatar) {
+  const id = conversationId;
+  let firstTap = -Infinity;
+  avatar.addEventListener("click", async () => {
+    if (!avatar.isConnected || id !== conversationId || currentView() !== "chat" || send.disabled) return;
+    const now = performance.now();
+    if (pendingPokes.has(id) || now - lastPokeAt < 1500) return;
+    if (now - firstTap > 350) {
+      firstTap = now;
+      return;
+    }
+    firstTap = -Infinity;
+    lastPokeAt = now;
+    pendingPokes.add(id);
+    try {
+      avatar.animate?.({ transform: ["rotate(0)", "rotate(-9deg)", "rotate(7deg)", "rotate(-4deg)", "rotate(0)"] }, 320);
+      const response = await fetch(`${API}/app/send`, {
+        method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+        body: JSON.stringify({ poke: true, turn_id: crypto.randomUUID(), conversation_id: id,
+          agent_id: agentId, provider_id: providerId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "戳一戳发送失败");
+      if (id !== conversationId) return;
+      for (const message of result.messages || []) {
+        if (!messageNodes.has(message.id)) render(message);
+      }
+      if (result.queued && stream?.readyState !== 1) connectStream();
+    } catch (error) {
+      if (id === conversationId) showMemoryToast(error.message, true);
+    } finally {
+      pendingPokes.delete(id);
+    }
+  });
+}
+
 function messageAvatar(owner) {
   const avatar = document.createElement("span");
   avatar.className = "message-avatar";
@@ -163,6 +202,7 @@ function messageAvatar(owner) {
   image.alt = "";
   avatar.append(fallback, image);
   syncAvatarElement(avatar);
+  if (owner === "lucien") bindPoke(avatar);
   return avatar;
 }
 

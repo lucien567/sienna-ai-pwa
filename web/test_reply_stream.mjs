@@ -518,3 +518,62 @@ test("web sources appear in the existing message toolbar only when real sources 
   assert.equal(ui.context.messageNodes.get(12).querySelector(".message-tools").children
     .some(item => item.className.includes("web-sources-trigger")), false);
 });
+
+test("avatar double tap sends one turn to its own conversation", async () => {
+  const {context, advance} = fixture();
+  const nav = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
+  const requests = [];
+  Object.assign(context, {
+    currentView: () => "chat", send: {disabled: false}, agentId: "codex", providerId: "codex",
+    crypto: {randomUUID: () => "turn1"},
+    fetch: async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      return {ok: true, json: async () => ({messages: []})};
+    },
+  });
+  vm.runInContext(nav.slice(nav.indexOf("let lastPokeAt"), nav.indexOf("function messageAvatar")), context);
+  const avatar = new Element();
+  avatar.isConnected = true;
+  context.bindPoke(avatar);
+  const tap = avatar.listeners.click;
+  await tap();
+  advance(400);
+  await tap();
+  assert.equal(requests.length, 0);
+  advance(150);
+  await tap();
+  await tap();
+  await tap();
+  advance(1800);
+  context.conversationId = "other";
+  await tap();
+  await tap();
+  assert.deepEqual(requests, [{poke: true, turn_id: "turn1", conversation_id: "main",
+    agent_id: "codex", provider_id: "codex"}]);
+});
+
+test("only fresh on-screen pokes shake the chat, with separate prose", async () => {
+  const {context, messages, emit} = fixture();
+  const effects = [];
+  context.currentView = () => "chat";
+  context.document.visibilityState = "visible";
+  context.navigator = {vibrate: duration => effects.push(duration)};
+  messages.animate = (_, duration) => effects.push(duration);
+  const poke = "Lucien 戳了戳 Sienna";
+  const event = {from: "ai", kind: "reply", text: poke, id: 12,
+    meta: {conversation_id: "main", presentation: {poke}}};
+  context.fetch = async () => ({ok: true, json: async () => ({messages: [event]})});
+  await context.history();
+  emit("message", event);
+  assert.deepEqual(effects, []);
+  assert.equal(context.messageNodes.get(12).textContent, poke);
+  emit("message", {...event, id: 13, text: poke + "\n\n早呀"});
+  const row = context.messageNodes.get(13);
+  assert.equal(row.querySelector(".poke-line").textContent, poke);
+  assert.equal(row.querySelector(".message").textContent, "早呀");
+  context.document.visibilityState = "hidden";
+  emit("message", {...event, id: 14});
+  assert.deepEqual(effects, [500, 35]);
+  emit("message", {...event, id: 15, text: "", meta: {conversation_id: "main", presentation: {silent: true}}});
+  assert.equal(context.messageNodes.get(15).hidden, true);
+});

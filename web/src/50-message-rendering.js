@@ -925,9 +925,11 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const segments = message.meta?.presentation?.attachment_prompt ? [] : isBridge
+  const { poke, silent } = message.meta?.presentation || {};
+  const prose = poke ? message.text.slice(poke.length).trimStart() : message.text;
+  const segments = message.meta?.presentation?.attachment_prompt || silent || (poke && !prose) ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : replySegments(message);
+    : replySegments(poke ? { ...message, text: prose } : message);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -1139,7 +1141,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     extraBubble.append(button, player.root);
   }
   const previousPlayer = existingReadPlayer(message.id, message.text);
-  if (previousPlayer && speaker) {
+  if (previousPlayer && speaker && bubbles.length) {
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
@@ -1170,6 +1172,18 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
+  if (silent) {
+    group.className = "";
+    group.hidden = true;
+    group.replaceChildren();
+  } else if (poke) {
+    const line = document.createElement("div");
+    line.className = "poke-line";
+    line.textContent = poke;
+    group.classList.add("with-poke");
+    if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
+    else group.insertBefore(line, group.firstElementChild);
   }
   if (message.from === "ai" && !isAutonomous && (!previous || livePreview)
       && !historyRendering && message.meta?.reply_status !== "retrying") hideTypingIndicator();

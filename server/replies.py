@@ -19,7 +19,7 @@ from server.events import EventHub
 from server.context_projection import SummaryProblem
 from server.integrations import ProviderError
 from server.reading import split_turn_context as _split_turn_context
-from server.message_reply import REPLY_GUIDE, attach_replies
+from server.message_reply import POKE_GUIDE, REPLY_GUIDE, attach_poke, attach_replies
 from server.space_context import ActionStreamFilter, split_reply_actions, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -195,7 +195,7 @@ class ReplyCoordinator:
         requested_provider_id: str,
         text: str,
         attachments: list[dict[str, object]],
-        turn_context: str = "", *, bubbles=None, turn_id="", retained=(), reply_target=None, reply_excerpt="",
+        turn_context: str = "", *, bubbles=None, turn_id="", poke=False, retained=(), reply_target=None, reply_excerpt="",
     ) -> dict[str, object]:
         conversation_id = conversation_id.strip() or "main"
         sender_id = sender_id.strip() or "sienna"
@@ -240,6 +240,11 @@ class ReplyCoordinator:
         if existing and self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(409, "conversation not found")
         text = text.strip()
+        if poke:
+            if (reading_turn or sender_id != "sienna" or not turn_id or text or resolved
+                    or bubbles or retained or reply_target):
+                raise ReplyError(400, "戳一戳仅支持独立聊天轮次")
+            text = "Sienna 戳了戳 Lucien"
         attachment_prompt = not text and bool(resolved)
         if attachment_prompt:
             text = _ATTACHMENT_PROMPT
@@ -288,7 +293,7 @@ class ReplyCoordinator:
                 rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
                                                    texts, public_attachments, turn_context, turn_id, len(retained),
                                                    bubble_replies=[part[1:] for part in parts],
-                                                   attachment_prompt=attachment_prompt)
+                                                   attachment_prompt=attachment_prompt, poke=poke)
             else:
                 rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
                                                   text, public_attachments, turn_context=turn_context,
@@ -916,6 +921,8 @@ class ReplyCoordinator:
                     if header_filter else "", "",
                 ),
                 (REPLY_GUIDE if header_filter else "", ""),
+                (POKE_GUIDE + '收到戳一戳时也可只输出 <home-actions>[{"type":"silent"}]</home-actions> 表示不回应。'
+                 if header_filter else "", ""),
                 (voice_instruction, ""),
                 (AUTONOMY_INSTRUCTIONS if memory_eligible and not independent_auto else "", ""),
                 (emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "", ""),
@@ -1142,6 +1149,11 @@ class ReplyCoordinator:
             if header_filter and "<reply" in reply_text:
                 with self.storage._database() as db:
                     reply_text = attach_replies(db, conversation_id, reply_text, presentation, before=message_id+1)
+            if header_filter and self.present_reply and not presentation_failed:
+                reply_text = attach_poke(reply_text, presentation, home_requested)
+                if (home_requested == [{"type": "silent"}] and not reply_text.strip() and not collection_attachments
+                        and public_message(source_message)["meta"].get("presentation", {}).get("poke")):
+                    presentation["silent"] = True
             if collection_actions:
                 presentation["collection_actions"]=collection_actions
             if collection_results:
@@ -1351,6 +1363,7 @@ class ReplyCoordinator:
                     intent_outcome["validation_rejected"] += intent_emitted
             if home_requested:
                 presented = len(presentation.get("actions", ())) + int(bool(presentation.get("voice")))
+                presented += int(bool(presentation.get("poke") or presentation.get("silent")))
                 if presented:
                     home_outcome["saved"] += presented
                 if remaining := max(0, len(home_requested) - presented - len(collection_actions)):
@@ -1382,7 +1395,9 @@ class ReplyCoordinator:
             )
             try:
                 reading = conversation_id.startswith("reading-")
-                if self.mobile_notify:
+                if presentation.get("silent"):
+                    pass
+                elif self.mobile_notify:
                     if not reading or source_sender_id != "co-reading":
                         source = "reading_reply" if reading else "chat"
                         await self.mobile_notify(source, conversation_id, str(assistant["text"] or ""), int(assistant["id"]))

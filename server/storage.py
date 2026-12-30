@@ -2472,7 +2472,7 @@ class ChatStorage:
             """, (conversation_id, turn_id))]
 
     def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0, *,
-                       reply_target=None, reply_excerpt="", attachment_prompt=False, bubble_replies=None):
+                       reply_target=None, reply_excerpt="", attachment_prompt=False, bubble_replies=None, poke=False):
         from server.message_reply import source_snapshot
 
         rows = []
@@ -2487,6 +2487,8 @@ class ChatStorage:
             for index, text in enumerate(texts):
                 last = index == len(texts) - 1
                 presentation = {"turn_id": turn_id, "turn_index": offset + index}
+                if poke:
+                    presentation["poke"] = text
                 if last and attachment_prompt:
                     presentation["attachment_prompt"] = True
                 if source := sources[index]:

@@ -121,6 +121,31 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temporary_directory.cleanup()
 
+    async def test_poke_turn(self):
+        from unittest.mock import AsyncMock
+        from server.space_context import SpaceContinuity
+        from server.model_input import serialize_message
+
+        self.coordinator.present_reply = SpaceContinuity(self.storage, None).present_reply
+        self.coordinator.mobile_notify = notify = AsyncMock()
+        self.coordinator.codex_reply = answer = AsyncMock(side_effect=[
+            {"text": '<home-actions>[{"type":"silent"}]</home-actions>'},
+            {"text": '早呀<home-actions>[{"type":"poke","text":"捏了捏 Sienna 的脸"},{"type":"poke"}]</home-actions>'},
+        ])
+        for _ in range(2):
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "", [], poke=True, turn_id="tap")
+            await self.coordinator.wait_idle("main")
+        answer.assert_awaited_once()
+        notify.assert_not_awaited()
+        user, skipped = self.storage.history("main", 0, 10)
+        self.assertIn("Sienna 戳了戳 Lucien", serialize_message(user))
+        self.assertTrue(json.loads(skipped["presentation"])["silent"])
+        await self.coordinator.submit("other", "sienna", "codex", "codex", "早", [])
+        await self.coordinator.wait_idle("other")
+        reply = self.storage.history("other", 0, 10)[-1]
+        self.assertEqual(reply["text"], "Lucien 捏了捏 Sienna 的脸\n\n早呀")
+        notify.assert_awaited_once_with("chat", "other", reply["text"], reply["id"])
+
     async def test_chat_application_context_includes_full_thought_and_compact_capabilities(self):
         thought = {"id": 12, "body": "这个念头的完整正文", "keywords": ["关键词"],
                    "drive": "reflection", "intensity": .65, "state": "flash"}

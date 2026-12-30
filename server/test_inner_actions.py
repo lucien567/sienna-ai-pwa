@@ -709,6 +709,30 @@ class InnerActionTests(unittest.TestCase):
         self.assertIn(target, [item["id"] for item in payload["due_intents"]])
         self.assertEqual(next(row for row in service.list()["intents"] if row["id"] == target)["status"], "expired")
 
+    def test_proactive_poke(self):
+        from server.space_context import SpaceContinuity
+        generate = AsyncMock(return_value=json.dumps({"decision": "execute", "action": "send_message",
+            "body": '<home-actions>[{"type":"poke"}]</home-actions>'}))
+        publish = AsyncMock()
+        space = SpaceContinuity(self.storage, None)
+        service = ActionService(self.storage, generate, publish=publish,
+                                present_reply=lambda body, room: space.present_reply(body))
+        self.storage.bind_conversation("main", "codex", "codex")
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "proactive_enabled": True, "other_actions_enabled": False})
+        at = datetime.now(timezone.utc)
+        with self.storage._database() as db:
+            enqueue(db, source="tap", conversation_id="main", action="send_message", reason="测试",
+                    trigger={"type": "scheduled", "autonomous": True},
+                    earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+        with patch("server.inner_actions.now", return_value=at):
+            asyncio.run(service.tick())
+            asyncio.run(service.tick())
+        publish.assert_awaited_once()
+        message, = self.storage.history("main", 0, 10)
+        self.assertEqual(json.loads(message["presentation"])["poke"], "Lucien 戳了戳 Sienna")
+        self.assertEqual(service.list()["receipts"][0]["message_id"], message["id"])
+
     def test_proactive_message_persisted_and_published_once(self):
         generate = AsyncMock(return_value='{"decision":"execute","action":"send_message","body":"想到你了"}')
         publish = AsyncMock()

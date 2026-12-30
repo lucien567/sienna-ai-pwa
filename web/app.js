@@ -1,13 +1,13 @@
-const FRONTEND_BUILD = "8639225681795866296";
-import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=8639225681795866296";
-import { createSummaryUi } from "./summary-ui.js?v=8639225681795866296";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8639225681795866296";
-import { renderMarkdown } from "./markdown.js?v=8639225681795866296";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=8639225681795866296";
-import { createReadingRoom } from "./reading.js?v=8639225681795866296";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8639225681795866296";
-import { createVoiceSettings } from "./voice-settings.js?v=8639225681795866296";
-import { installSelectSheet } from "./select-sheet.js?v=8639225681795866296";
+const FRONTEND_BUILD = "7036128404896445007";
+import { captureVisualWorkThumbnail } from "./visual-work-thumbnail.js?v=7036128404896445007";
+import { createSummaryUi } from "./summary-ui.js?v=7036128404896445007";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7036128404896445007";
+import { renderMarkdown } from "./markdown.js?v=7036128404896445007";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=7036128404896445007";
+import { createReadingRoom } from "./reading.js?v=7036128404896445007";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7036128404896445007";
+import { createVoiceSettings } from "./voice-settings.js?v=7036128404896445007";
+import { installSelectSheet } from "./select-sheet.js?v=7036128404896445007";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -295,6 +295,45 @@ function refreshAvatarImages() {
   document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
 }
 
+let lastPokeAt = -Infinity;
+const pendingPokes = new Set();
+
+function bindPoke(avatar) {
+  const id = conversationId;
+  let firstTap = -Infinity;
+  avatar.addEventListener("click", async () => {
+    if (!avatar.isConnected || id !== conversationId || currentView() !== "chat" || send.disabled) return;
+    const now = performance.now();
+    if (pendingPokes.has(id) || now - lastPokeAt < 1500) return;
+    if (now - firstTap > 350) {
+      firstTap = now;
+      return;
+    }
+    firstTap = -Infinity;
+    lastPokeAt = now;
+    pendingPokes.add(id);
+    try {
+      avatar.animate?.({ transform: ["rotate(0)", "rotate(-9deg)", "rotate(7deg)", "rotate(-4deg)", "rotate(0)"] }, 320);
+      const response = await fetch(`${API}/app/send`, {
+        method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+        body: JSON.stringify({ poke: true, turn_id: crypto.randomUUID(), conversation_id: id,
+          agent_id: agentId, provider_id: providerId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "戳一戳发送失败");
+      if (id !== conversationId) return;
+      for (const message of result.messages || []) {
+        if (!messageNodes.has(message.id)) render(message);
+      }
+      if (result.queued && stream?.readyState !== 1) connectStream();
+    } catch (error) {
+      if (id === conversationId) showMemoryToast(error.message, true);
+    } finally {
+      pendingPokes.delete(id);
+    }
+  });
+}
+
 function messageAvatar(owner) {
   const avatar = document.createElement("span");
   avatar.className = "message-avatar";
@@ -307,6 +346,7 @@ function messageAvatar(owner) {
   image.alt = "";
   avatar.append(fallback, image);
   syncAvatarElement(avatar);
+  if (owner === "lucien") bindPoke(avatar);
   return avatar;
 }
 
@@ -580,7 +620,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=8639225681795866296";
+import { createMindUI } from "./mind-ui.js?v=7036128404896445007";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7912,9 +7952,11 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const segments = message.meta?.presentation?.attachment_prompt ? [] : isBridge
+  const { poke, silent } = message.meta?.presentation || {};
+  const prose = poke ? message.text.slice(poke.length).trimStart() : message.text;
+  const segments = message.meta?.presentation?.attachment_prompt || silent || (poke && !prose) ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : replySegments(message);
+    : replySegments(poke ? { ...message, text: prose } : message);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -8126,7 +8168,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     extraBubble.append(button, player.root);
   }
   const previousPlayer = existingReadPlayer(message.id, message.text);
-  if (previousPlayer && speaker) {
+  if (previousPlayer && speaker && bubbles.length) {
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
@@ -8157,6 +8199,18 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
+  if (silent) {
+    group.className = "";
+    group.hidden = true;
+    group.replaceChildren();
+  } else if (poke) {
+    const line = document.createElement("div");
+    line.className = "poke-line";
+    line.textContent = poke;
+    group.classList.add("with-poke");
+    if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
+    else group.insertBefore(line, group.firstElementChild);
   }
   if (message.from === "ai" && !isAutonomous && (!previous || livePreview)
       && !historyRendering && message.meta?.reply_status !== "retrying") hideTypingIndicator();
@@ -8307,7 +8361,13 @@ function connectStream() {
   stream.onmessage = event => {
     if (!current()) return;
     const message = JSON.parse(event.data);
+    const incomingPoke = message.from === "ai" && message.meta?.presentation?.poke
+      && message.meta.conversation_id === conversationId && message.id != null && !messageCache.has(message.id);
     render(message);
+    if (incomingPoke && currentView() === "chat" && document.visibilityState === "visible") {
+      messages.animate?.({ transform: [0, -4, 4, -3, 3, -1, 1, 0].map(x => `translateX(${x}px)`) }, 500);
+      navigator.vibrate?.(35);
+    }
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
   };
   stream.addEventListener("visual_job", event => {

@@ -1,11 +1,33 @@
 """Optional chat bubble replies, independent of turn ownership."""
 import json
+import re
 from html import escape
 
 from server.reply_headers import ReplyHeaderFilter, daily_chat, dialogue_text
 
 REPLY_GUIDE = ('聊天气泡可自主回复本会话中 Sienna 或 Lucien 的真实消息。在该段开头独占一行写 '
                '<reply id="消息ID"/>，下一行写正文。可用当前窗口原文或检索所得的本窗口消息 ID。')
+
+
+POKE_GUIDE = (
+    '可单独或随正文发送一次互动，沿用同一个 <home-actions>[{"type":"poke","text":"动作短句"}]</home-actions>。'
+    'text 为 Lucien 对 Sienna 做的动作，直接接在 Lucien 后，单行纯文字，最多 40 字，无 emoji。'
+)
+
+
+def attach_poke(text, presentation, actions):
+    for action in actions[:3]:
+        if not isinstance(action, dict) or action.get("type") != "poke":
+            continue
+        phrase = action.get("text", "戳了戳 Sienna")
+        if not isinstance(phrase, str) or not re.fullmatch(r"[\w ，。！？、…～‘’“”]{1,40}", phrase.strip()):
+            continue
+        label = "Lucien " + phrase.strip()
+        presentation["poke"] = label
+        if "prose" in presentation:
+            presentation["prose"] = (label + "\n\n" + presentation["prose"]).rstrip()
+        return (label + "\n\n" + text).rstrip()
+    return text
 
 
 def source_snapshot(db, conversation, target, excerpt="", *, before=None):

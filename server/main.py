@@ -472,6 +472,7 @@ class ReplyBubble(BaseModel):
 
 
 class ReplySend(BaseModel):
+    poke: bool = False
     reply_target: int | None = None
     reply_excerpt: str = Field(default="", max_length=100_000)
     bubbles: list[str | ReplyBubble] = Field(default_factory=list, max_length=100)
@@ -1137,6 +1138,7 @@ async def send_reply(body: ReplySend):
             body.provider_id,
             body.text,
             body.attachments,
+            **({"poke": True} if body.poke else {}),
             **({"reply_target": body.reply_target, "reply_excerpt": body.reply_excerpt} if body.reply_target else {}),
             **(body.model_dump(include={"bubbles", "turn_id"}) if body.bubbles or body.turn_id else {}),
         )
