@@ -159,7 +159,9 @@ class DreamService:
             return not attempts or any(row["submission_status"] != "not_submitted" for row in attempts)
         return any(row["submission_status"] != "not_submitted" and (
             row["status"] in {"timeout", "interrupted", "running"} or
-            row["error_reason"] in {"TimeoutError", "CancelledError"}) for row in attempts)
+            row["error_reason"] in {"TimeoutError", "CancelledError", "ConnectionResetError",
+                                    "ConnectionAbortedError", "BrokenPipeError", "RemoteDisconnected", "IncompleteRead"}
+            or (row["submission_status"] == "accepted" and row["status"] == "failed")) for row in attempts)
 
     def decay(self):
         self.storage.initialize()

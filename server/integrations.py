@@ -1787,10 +1787,9 @@ class LocalExecutor:
         if anthropic:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         if provider == "siwc":
-            # Chat reasoning may exceed the generic two-minute API budget.
-            # Match the SIWC SDK's ten-minute default; background budgets stay intact.
+            # Chat and Hook share the SDK timeout. The intent deadline still applies.
             scope = current_call.get()
-            transport_timeout_ms = (600 if scope is None or scope.source == "chat" else _text_transport_timeout()) * 1000
+            transport_timeout_ms = (600 if scope is None or scope.source in {"chat", "hook"} else _text_transport_timeout()) * 1000
             # ChatGPT cache affinity uses the Responses session_id header. Keep it
             # stable across chat turns/tool requests without exposing local IDs.
             session_context = [str(self.siwc.directory.resolve()), scope.source if scope else "direct",
@@ -1856,7 +1855,7 @@ class LocalExecutor:
             with ModelAttempt(self.storage, config.get("_attempt_route") or
                               self._model_attempt_route(provider, config["model"], "", config)) as attempt:
                 try:
-                    response = await attempt.request(request)
+                    response = await attempt.request(request, endpoint=endpoint if provider != "siwc" else None)
                     raw = response[1] if isinstance(response, tuple) else response.get("usage")
                     if isinstance(response, dict):
                         for cost_key in ("cost_usd", "total_cost_usd"):

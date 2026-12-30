@@ -280,6 +280,8 @@ def _codex_events(
                         elif event.kind == "reconnect_started":
                             attempt.check_background()
                             attempt.reconnect()
+                            if attempt.background_network:
+                                attempt.observe_codex_reconnect(event.text, codex_web_search_supported())
                         elif event.kind == "usage":
                             attempt.observe_usage(event.turn_usage or event.usage)
                         elif event.kind == "completed":

@@ -163,16 +163,17 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
                     "usage": {"input_tokens": 14, "output_tokens": 8, "total_tokens": 22,
                               "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}}}
         with patch.object(self.executor.siwc, "run_async", side_effect=transport):
-            for summary in (False, True):
-                with call_scope("summary_preview" if summary else "chat", "main"):
+            for source in ("chat", "summary_preview", "hook"):
+                summary = source != "chat"
+                with call_scope(source, "main", related_id=1):
                     result = await self.executor.execute(self.job(_summary_only=summary, _allow_local_memory=False))
                 self.assertEqual(result["text"], "Hello back")
                 self.assertEqual(result["usage"]["cached_input_tokens"], 4)
                 self.assertEqual(result["usage"]["cache_creation_input_tokens"], 2)
-                self.assertEqual(calls[-1]["_timeout_ms"], 120000 if summary else 600000)
+                self.assertEqual(calls[-1]["_timeout_ms"], 120000 if source == "summary_preview" else 600000)
         with self.storage._database() as db:
             rows = db.execute("SELECT provider_id,status,input_tokens,cached_input_tokens,cache_creation_input_tokens,transport_retries FROM model_call_attempts").fetchall()
-        self.assertEqual([tuple(row) for row in rows], [("siwc", "succeeded", 14, 4, 2, 0)] * 2)
+        self.assertEqual([tuple(row) for row in rows], [("siwc", "succeeded", 14, 4, 2, 0)] * 3)
         self.assertTrue(all("tools" not in body for body in calls))
         detail = self.storage.usage_overview(0, detail_page=1)
         self.assertTrue(all(item["billing_source"] == "subscription" for item in detail["items"]))
