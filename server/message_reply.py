@@ -13,6 +13,7 @@ REPLY_GUIDE = ('聊天气泡可自主回复本会话中 Sienna 或 Lucien 的真
 POKE_GUIDE = (
     '可单独或在正文任意位置发送一次互动，按输出顺序展示，沿用同一个 <home-actions>[{"type":"poke","text":"动作短句"}]</home-actions>。'
     'text 为 Lucien 对 Sienna 做的动作，直接接在 Lucien 后，单行纯文字，最多 40 字，无 emoji。'
+    '面向 Sienna 自然描述动作，用「你」称呼她。'
 )
 
 
@@ -21,7 +22,7 @@ def mark_poke(text, actions):
     for action in actions[:3]:
         if not isinstance(action, dict) or action.get("type") != "poke":
             continue
-        phrase = action.get("text", "戳了戳 Sienna")
+        phrase = action.get("text", "戳了戳你")
         if not isinstance(phrase, str) or not re.fullmatch(r"[\w ，。！？、…～‘’“”]{1,40}", phrase.strip()):
             continue
         before, opening, rest = text.rpartition("<home-actions>")

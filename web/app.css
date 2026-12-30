@@ -4196,7 +4196,8 @@ button.reply-strip:active { opacity:.75; }
   .message-tools .message-tool.web-sources-trigger { width:auto; min-width:0; height:36px; margin-left:auto; padding:0 4px; gap:4px; }
 }
 
-#messages .message-avatar[data-avatar-owner="lucien"] { touch-action:manipulation; cursor:pointer; }
+.poke-avatar-photo { position:absolute; inset:0; background:center / cover no-repeat; }
+#messages .message-avatar[data-avatar-owner="lucien"] { -webkit-touch-callout:none; touch-action:manipulation; cursor:pointer; }
 #messages .message-avatar[data-avatar-owner="lucien"],
 #messages .message-avatar[data-avatar-owner="lucien"] > * {
   -webkit-tap-highlight-color:transparent;
@@ -4206,6 +4207,7 @@ button.reply-strip:active { opacity:.75; }
 #messages .with-poke .message-content:has(> .poke-line) { flex:1; }
 #messages .with-poke .message-content > .poke-line { flex:none; width:calc(100% + 42px); margin-left:-42px; }
 #messages .message-group.with-poke { align-self:center; width:100%; max-width:100%; flex-wrap:wrap; }
+button.poke-line { background:none; border:0; padding:0; cursor:pointer; }
 .poke-line { flex:0 0 100%; text-align:center; font-size:.78rem; line-height:1.6; color:color-mix(in srgb, #998478 72%, var(--home-muted)); overflow-wrap:anywhere; }
 #messages .message-avatar[data-avatar-owner="lucien"] > * { pointer-events:none; -webkit-touch-callout:none; }
 #pokeSheet { height:auto; }

@@ -151,6 +151,23 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["text"], "早呀\n\nLucien 捏了捏 Sienna 的脸")
         notify.assert_awaited_once_with("chat", "other", reply["text"], reply["id"])
 
+    async def test_edit_poke(self):
+        saved = await self.coordinator.submit("main", "sienna", "codex", "codex", "", [], poke=True, turn_id="tap")
+        edit = self.coordinator.edit_poke
+        with self.assertRaises(ReplyError):
+            edit("other", saved["id"], saved["text"], "抱了抱 Lucien")
+        row, = edit("main", saved["id"], saved["text"], "抱了抱 Lucien")["messages"]
+        self.assertEqual(row["meta"]["presentation"]["poke"], "Sienna 抱了抱 Lucien")
+        self.assertEqual(self.storage.pending_pokes("main")[0]["text"], row["text"])
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "早", [], turn_id="msg")
+        await self.coordinator.wait_idle("main")
+        with self.assertRaises(ReplyError):
+            edit("main", saved["id"], saved["text"], "揉了揉头发")
+        edited, = edit("main", saved["id"], row["text"], "揉了揉头发")["messages"]
+        self.assertEqual(edited["text"], "Sienna 揉了揉头发")
+        self.assertEqual(edited["meta"]["presentation"]["poke_turn"], "msg")
+        self.assertEqual(len(self.codex_calls), 1)
+
     async def test_saved_pokes_are_scoped_and_projected_once(self):
         for room, key, phrase in [("main", "hug", "抱了抱 Lucien"), ("main", "face", "捏了捏他的脸"),
                                   ("other", "hug", "揉了揉头发")]:

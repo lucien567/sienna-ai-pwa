@@ -2464,6 +2464,21 @@ class ChatStorage:
             db.execute("DELETE FROM codex_chat_threads WHERE conversation_id=? AND home=? AND thread_id=?",
                        (conversation_id, home, thread_id))
 
+    def edit_poke(self, conversation_id, message_id, original, label):
+        with self._database() as db:
+            row = db.execute("""
+                UPDATE messages SET text=?, presentation=json_set(presentation, '$.poke', ?)
+                WHERE conversation_id=? AND id=? AND sender_id='sienna' AND role='user'
+                AND text=? AND json_extract(presentation, '$.poke')=text
+                RETURNING *
+            """, (label, label, conversation_id, message_id, original)).fetchone()
+            if not row:
+                return None
+            if not json.loads(row["presentation"]).get("poke_pending"):
+                db.execute("UPDATE codex_chat_threads SET checkpoint=NULL WHERE conversation_id=?",
+                           (conversation_id,))
+            return dict(row)
+
     def pending_pokes(self, conversation_id):
         with self._database() as db:
             return [dict(row) for row in db.execute("""

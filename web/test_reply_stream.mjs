@@ -659,10 +659,10 @@ test("interaction sheet previews quick and custom actions and persists a confirm
   assert.match(dialog.innerHTML, /确认互动/);
   assert.equal(choices.children.length, 6);
   choices.children[1].onclick();
-  assert.equal(preview.textContent, "Sienna 捏了捏 Lucien 的脸");
+  assert.equal(preview.textContent, "你 捏了捏 Lucien 的脸");
   field.value = "靠在 Lucien 肩上";
   field.oninput();
-  assert.equal(preview.textContent, "Sienna 靠在 Lucien 肩上");
+  assert.equal(preview.textContent, "你 靠在 Lucien 肩上");
   assert.equal(field.error, "");
   assert.equal(saved.length, 0);
   form.elements.remember.checked = true;

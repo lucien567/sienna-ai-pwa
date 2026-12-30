@@ -1189,9 +1189,15 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     group.hidden = true;
     group.replaceChildren();
   } else if (poke) {
-    const line = document.createElement("div");
+    const editable = isHuman && message.meta.sender_id === "sienna" && poke.startsWith("Sienna ");
+    const line = document.createElement(editable ? "button" : "div");
+    if (editable) {
+      line.type = "button";
+      line.title = "编辑动作";
+      line.onclick = () => openPokeSheet(line, message.meta.conversation_id, message);
+    }
     line.className = "poke-line";
-    line.textContent = poke;
+    line.textContent = message.from === "human" ? poke.replace(/^Sienna /, "你 ") : poke;
     group.classList.add("with-poke");
     if (!bubbles.length && !extraBubble && !presentation.length) group.replaceChildren(line);
     else if (pokeIndex > 0) content.insertBefore(line, content.children[inside.length + pokeIndex] || null);
