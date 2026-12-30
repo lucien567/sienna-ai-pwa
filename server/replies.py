@@ -67,6 +67,10 @@ class ReplyError(Exception):
         self.status_code = status_code
 
 
+def valid_poke_action(poke_action):
+    return re.fullmatch(r"[\w ，。！？、…～‘’“”]{1,40}", poke_action.strip())
+
+
 def public_message(row: dict[str, object]) -> dict[str, object]:
     try:
         attachments = json.loads(str(row.get("attachments") or "[]"))
@@ -224,7 +228,7 @@ class ReplyCoordinator:
             raise ReplyError(400, message)
         if poke:
             if (reading_turn or sender_id != "sienna" or not turn_id or text.strip() or attachments
-                    or bubbles or retained or reply_target or not re.fullmatch(r"[\w ，。！？、…～‘’“”]{1,40}", poke_action.strip())):
+                    or bubbles or retained or reply_target or not valid_poke_action(poke_action)):
                 raise ReplyError(400, "互动请使用 1 至 40 字的单行动作短句")
             saved = self.storage.turn_rows(conversation_id, turn_id)
             if saved:
@@ -361,6 +365,18 @@ class ReplyCoordinator:
             memory_eligible=True,
         )
         return message
+
+    def edit_poke(self, conversation_id, message_id, original, action):
+        if not valid_poke_action(action):
+            raise ReplyError(400, "互动请使用 1 至 40 字的单行动作短句")
+        if self.is_busy(conversation_id) or self.events.waiting.get(conversation_id):
+            raise ReplyError(409, "请等当前回复完成后再修改动作")
+        row = self.storage.edit_poke(conversation_id, message_id, original, "Sienna " + action.strip())
+        if not row:
+            raise ReplyError(409, "动作已变更或不存在，请刷新后重试")
+        message = public_message(row)
+        self.events.publish_message(conversation_id, message)
+        return {"messages": [message]}
 
     def history_resend_preview(
         self,

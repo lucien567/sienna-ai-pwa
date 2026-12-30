@@ -141,6 +141,8 @@ function currentAvatar(owner) {
 
 function syncAvatarElement(element) {
   const item = currentAvatar(element.dataset.avatarOwner);
+  const photo = element.querySelector(".poke-avatar-photo");
+  if (photo) photo.style.backgroundImage = item?.url ? `url(${JSON.stringify(item.url)})` : "";
   const image = element.querySelector("img");
   if (image && item?.url && image.getAttribute("src") !== item.url) image.src = item.url;
   if (image && !item?.url) image.removeAttribute("src");
@@ -161,15 +163,15 @@ function defaultPoke() {
   return localStorage.getItem(pokeDefaultKey) || pokeChoices[0][1];
 }
 
-function savePoke(avatar, id, action) {
+function savePoke(avatar, id, action, editing) {
   if (id !== conversationId || currentView() !== "chat" || send.disabled) return;
   const state = chatDraft(id);
-  const payload = { poke: true, poke_action: action, turn_id: crypto.randomUUID(),
+  const payload = editing ? { conversation_id: id, poke_action: action, original: editing.text } : { poke: true, poke_action: action, turn_id: crypto.randomUUID(),
     conversation_id: id, agent_id: agentId, provider_id: providerId };
-  avatar.animate?.({ transform: ["rotate(0)", "rotate(-9deg)", "rotate(7deg)", "rotate(-4deg)", "rotate(0)"] }, 320);
+  if (!editing) avatar.animate?.({ transform: ["rotate(0)", "rotate(-9deg)", "rotate(7deg)", "rotate(-4deg)", "rotate(0)"] }, 320);
   // Serialize rapid taps in this window. Sending the draft waits for the last write.
   const write = Promise.resolve(state.pokeSave).then(async () => {
-    const response = await fetch(`${API}/app/send`, {
+    const response = await fetch(editing ? `${API}/app/messages/${editing.id}/poke` : `${API}/app/send`, {
       method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
@@ -177,7 +179,8 @@ function savePoke(avatar, id, action) {
     if (!response.ok) throw new Error(result.error || "互动保存失败");
     if (id === conversationId) {
       for (const message of result.messages || []) {
-        if (!messageNodes.has(message.id)) render(message);
+        if (editing) render(message, { autoScroll: false, animate: false });
+        else if (!messageNodes.has(message.id)) render(message);
       }
     }
     return true;
@@ -191,7 +194,7 @@ function savePoke(avatar, id, action) {
   return write;
 }
 
-function openPokeSheet(avatar, id) {
+function openPokeSheet(avatar, id, editing = null) {
   if (document.querySelector("#pokeSheet")) return;
   const dialog = document.createElement("dialog");
   dialog.id = "pokeSheet";
@@ -199,13 +202,13 @@ function openPokeSheet(avatar, id) {
   dialog.setAttribute("aria-labelledby", "pokeTitle");
   dialog.innerHTML = `
     <div class="sheet-handle-zone" data-cp="none"><span class="sheet-handle" aria-hidden="true"></span></div>
-    <div class="model-sheet-head"><h2 id="pokeTitle">和 Lucien 互动</h2><button type="button" aria-label="关闭">×</button></div>
+    <div class="model-sheet-head"><h2 id="pokeTitle">${editing ? "编辑动作" : "和 Lucien 互动"}</h2><button type="button" aria-label="关闭">×</button></div>
     <form class="model-sheet-scroll">
       <div class="poke-choices"></div>
-      <label>自定义动作<input name="phrase" maxlength="40" autocomplete="off" placeholder="写一句动作，接在 Sienna 后面"></label>
+      <label>自定义动作<input name="phrase" maxlength="40" autocomplete="off" placeholder="写一句动作，接在「你」后面"></label>
       <output class="poke-line" aria-live="polite"></output>
       <label class="pill-switch-row"><input type="checkbox" name="remember" class="pill-switch" role="switch"><span>设为默认动作</span></label>
-      <button class="primary-button" type="submit">确认互动</button>
+      <button class="primary-button" type="submit">${editing ? "保存修改" : "确认互动"}</button>
     </form>`;
   const form = dialog.querySelector("form");
   const field = form.elements.phrase;
@@ -214,7 +217,7 @@ function openPokeSheet(avatar, id) {
   function preview() {
     const action = field.value.trim();
     field.setCustomValidity(action && !/^[\p{L}\p{N}_ ，。！？、…～‘’“”]+$/u.test(action) ? "请使用单行文字和常用中文标点，不含表情" : "");
-    form.querySelector("output").textContent = action ? "Sienna " + action : "";
+    form.querySelector("output").textContent = action ? "你 " + action : "";
     confirm.disabled = !action;
     pokeChoices.forEach(([, phrase], i) => {
       choices.children[i].setAttribute("aria-pressed", String(phrase === action));
@@ -227,7 +230,7 @@ function openPokeSheet(avatar, id) {
     button.onclick = () => { field.value = phrase; preview(); };
     choices.append(button);
   }
-  field.value = defaultPoke();
+  field.value = editing ? editing.text.slice("Sienna ".length) : defaultPoke();
   field.oninput = preview;
   preview();
   form.onsubmit = async event => {
@@ -238,7 +241,7 @@ function openPokeSheet(avatar, id) {
     if (form.dataset.saving) return;
     form.dataset.saving = "true";
     confirm.disabled = true;
-    if (await savePoke(avatar, id, action)) {
+    if (await savePoke(avatar, id, action, editing)) {
       if (remember) localStorage.setItem(pokeDefaultKey, action);
       closeSurfaceDialog(dialog);
     } else {
@@ -298,8 +301,10 @@ function messageAvatar(owner) {
   const fallback = document.createElement("span");
   fallback.textContent = owner === "sienna" ? "S" : "L";
   fallback.setAttribute("aria-hidden", "true");
-  const image = document.createElement("img");
-  image.alt = "";
+  // Android can offer image downloads on long press even with pointer-events disabled.
+  const image = document.createElement(owner === "lucien" ? "span" : "img");
+  if (owner === "lucien") image.className = "poke-avatar-photo";
+  else image.alt = "";
   avatar.append(fallback, image);
   syncAvatarElement(avatar);
   if (owner === "lucien") bindPoke(avatar);

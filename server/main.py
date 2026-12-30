@@ -486,6 +486,12 @@ class ReplySend(BaseModel):
     attachments: list[dict[str, object]] = Field(default_factory=list, max_length=16)
 
 
+class PokeEdit(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    original: str = Field(max_length=47)
+    poke_action: str = Field(max_length=40)
+
+
 class ReplyRetry(BaseModel):
     mode: Literal["failure_retry", "regenerate"]
 
@@ -1157,6 +1163,14 @@ async def cancel_waiting(turn_id: str, conversation_id: str):
         raise HTTPException(409, "消息已开始处理或已取消")
     event_hub.queue_changed(conversation_id)
     return {"cancelled": True}
+
+
+@app.post("/relay/app/messages/{message_id}/poke")
+async def edit_poke(message_id: int, body: PokeEdit):
+    try:
+        return reply_coordinator.edit_poke(body.conversation_id, message_id, body.original, body.poke_action)
+    except ReplyError as error:
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
 
 
 @app.post("/relay/app/messages/{message_id}/retry", status_code=202)
